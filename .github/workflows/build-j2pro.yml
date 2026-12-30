@@ -13,66 +13,74 @@ jobs:
         run: |
           git clone --depth 1 --branch v8.9.2-AZ https://github.com/az4521/TachiyomiAZ.git src
 
-      - name: Patch Tahap 1 - J2 Pro, Bahasa ID, Hapus Changelog & Menu
+      - name: Patch Lengkap - J2 Pro, Force Bahasa ID, Hapus Semua Item Dilingkari
         run: |
           # 1. Target J2 Pro (armeabi-v7a) & matikan auto-updater
           sed -i 's|abiFilters "armeabi-v7a", "arm64-v8a", "x86", "x86_64"|abiFilters "armeabi-v7a"|' src/app/build.gradle
           sed -i 's|buildConfigField "boolean", "INCLUDE_UPDATER", "true"|buildConfigField "boolean", "INCLUDE_UPDATER", "false"|g' src/app/build.gradle
 
-          # 2. Pastikan resource Bahasa Indonesia terbaca (values-in <-> values-id)
-          if [ -d "src/app/src/main/res/values-in" ] && [ ! -d "src/app/src/main/res/values-id" ]; then
-            cp -r src/app/src/main/res/values-in src/app/src/main/res/values-id
-          elif [ -d "src/app/src/main/res/values-id" ] && [ ! -d "src/app/src/main/res/values-in" ]; then
-            cp -r src/app/src/main/res/values-id src/app/src/main/res/values-in
-          fi
-
-          # 3. Hilangkan popup Changelog
+          # 2. Hilangkan popup Changelog
           find src/app/src/main/java -name "*ChangelogDialogController*.kt" -exec sed -i 's/showDialog(router)/Unit/g' {} +
           find src/app/src/main/java -name "MainActivity.kt" -exec sed -i 's/ChangelogDialogController().showDialog(router)/Unit/g' {} +
 
-          # 4. Sembunyikan fitur-fitur di Settings & Menu secara aman (XML valid!)
+          # 3. Force Bahasa Indonesia + Sembunyikan SEMUA item yang dilingkari by exact label
           python3 - << 'PY'
-          import os, re, glob
+          import os, re, glob, xml.etree.ElementTree as ET
 
-          root = 'src/app/src/main/java'
-          hide_keys = [
-              'pref_lang', 'lang',
-              'download_only_over_wifi', 'download_new', 'remove_exclude_categories',
-              'disallow_non_ascii_filenames', 'ascii_only_filenames',
-              'automatic_metadata_refresh', 'auto_refresh_metadata',
-              'eh_download_threads', 'download_threads',
-              'eh_aggressively_load_pages', 'aggressively_load_pages',
-              'eh_skip_queue_on_retry', 'skip_queue_on_retry',
-              'enable_doh', 'doh_provider',
-              'pref_refresh_library_metadata', 'pref_refresh_library_covers',
-              'pref_refresh_library_tracking', 'pref_dump_crash_logs',
-              'default_user_agent', 'pref_default_user_agent',
-              'extension_installer', 'pref_extension_installer',
-              'eh_enable_exhentai', 'is_hentai_enabled', 'pref_is_hentai_enabled',
-              'enable_delegated_sources', 'pref_enable_delegated_sources',
-              'enable_source_blacklist', 'pref_enable_source_blacklist',
+          target_texts = [
+              "Automatically solve captcha",
+              "Automatically refresh metadata",
+              "Download threads",
+              "Aggressively load pages",
+              "Skip queue on retry",
+              "Disallow non-ASCII filenames",
+              "Only download over Wi-Fi",
+              "Download new chapters",
+              "DNS over HTTPS (DoH)",
+              "Refresh library metadata",
+              "Refresh library manga covers",
+              "Refresh tracking",
+              "Dump crash logs",
+              "Default user agent string",
+              "Enable integrated hentai features",
+              "Enable delegated sources",
+              "Enable source blacklist",
+              "Installer",
+              "Language",
           ]
+          target_lower = {t.lower() for t in target_texts}
+          target_res_names = set()
 
-          patched = 0
-          for path in glob.glob(os.path.join(root, 'eu/kanade/tachiyomi/ui/setting/*.kt')):
-              txt = open(path, encoding='utf-8').read()
-              orig = txt
-              for k in hide_keys:
-                  txt = re.sub(
-                      rf'(key\s*=\s*(?:Keys\.{re.escape(k)}|"{re.escape(k)}"))',
-                      r'\1\n                isVisible = false',
-                      txt
-                  )
-              if txt != orig:
-                  open(path, 'w', encoding='utf-8').write(txt)
-                  print("Patched settings:", os.path.basename(path))
-                  patched += 1
+          for sp in glob.glob('src/app/src/main/res/values/strings*.xml'):
+              try:
+                  tree = ET.parse(sp)
+                  for el in tree.getroot().findall('string'):
+                      name = el.attrib.get('name', '')
+                      text = ''.join(el.itertext()).strip().lower()
+                      if name and text in target_lower:
+                          target_res_names.add(name)
+              except Exception:
+                  pass
+          print("Matched string IDs:", sorted(target_res_names))
 
-          for path in glob.glob(os.path.join(root, 'eu/kanade/tachiyomi/ui/setting/SettingsAdvancedController.kt')):
-              txt = open(path, encoding='utf-8').read()
-              for label in ['R.string.label_extensions', 'R.string.pref_category_extensions', 'R.string.pref_category_hentai']:
-                  txt = re.sub(rf'(titleRes\s*=\s*{re.escape(label)})', r'\1\n                isVisible = false', txt)
-              open(path, 'w', encoding='utf-8').write(txt)
+          patched_count = 0
+          for path in glob.glob('src/app/src/main/java/eu/kanade/tachiyomi/ui/setting/*.kt'):
+              lines = open(path, encoding='utf-8').readlines()
+              new_lines = []
+              changed = False
+              for line in lines:
+                  new_lines.append(line)
+                  for rname in target_res_names:
+                      if f'R.string.{rname}' in line and ('titleRes' in line or 'title =' in line):
+                          indent = re.match(r'^(\s*)', line).group(1)
+                          new_lines.append(f'{indent}isVisible = false\n')
+                          patched_count += 1
+                          changed = True
+                          print(f"  HIDE {os.path.basename(path)}: R.string.{rname}")
+                          break
+              if changed:
+                  open(path, 'w', encoding='utf-8').writelines(new_lines)
+          print(f"Total Settings items hidden: {patched_count}")
 
           for mpath in glob.glob('src/app/src/main/res/menu/*.xml'):
               mtxt = open(mpath, encoding='utf-8').read()
@@ -89,7 +97,43 @@ jobs:
                   open(mpath, 'w', encoding='utf-8').write(mtxt)
                   print("Patched menu:", os.path.basename(mpath))
 
-          print("=== Settings files patched:", patched)
+          in_map = {}
+          for d in ['src/app/src/main/res/values-in', 'src/app/src/main/res/values-id']:
+              for xp in glob.glob(os.path.join(d, 'strings*.xml')):
+                  try:
+                      tr = ET.parse(xp)
+                      for el in tr.getroot().findall('string'):
+                          n = el.attrib.get('name', '')
+                          t = ''.join(el.itertext())
+                          if n and t:
+                              in_map[n] = el
+                  except Exception:
+                      pass
+          print(f"Loaded {len(in_map)} Indonesian strings")
+          if in_map:
+              replaced = 0
+              for xp in glob.glob('src/app/src/main/res/values/strings*.xml'):
+                  try:
+                      tr = ET.parse(xp)
+                      root = tr.getroot()
+                      ch = False
+                      for el in list(root):
+                          if el.tag == 'string' and el.attrib.get('name') in in_map:
+                              if el.attrib.get('translatable') == 'false':
+                                  continue
+                              src_el = in_map[el.attrib['name']]
+                              el.text = src_el.text
+                              for child in list(el):
+                                  el.remove(child)
+                              for child in list(src_el):
+                                  el.append(child)
+                              replaced += 1
+                              ch = True
+                      if ch:
+                          tr.write(xp, encoding='utf-8', xml_declaration=True)
+                  except Exception as e:
+                      print("Skip xml:", xp, e)
+              print(f"Replaced {replaced} default strings into Bahasa Indonesia!")
           PY
 
       - uses: actions/setup-java@v4
@@ -112,5 +156,5 @@ jobs:
 
       - uses: actions/upload-artifact@v4
         with:
-          name: TachiyomiAZ-v8.9.2-J2Pro-Tahap1
+          name: TachiyomiAZ-v8.9.2-J2Pro-ID-Clean
           path: src/app/build/outputs/apk/devApi21/release/*.apk
