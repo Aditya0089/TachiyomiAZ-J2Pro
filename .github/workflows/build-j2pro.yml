@@ -1,0 +1,42 @@
+name: Build TachiyomiAZ v8.9.2 (Android 7 J2 Pro)
+
+on:
+  push:
+    branches: [ main, master ]
+  workflow_dispatch:
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Ambil source resmi TachiyomiAZ v8.9.2-AZ
+        run: |
+          git clone --depth 1 --branch v8.9.2-AZ https://github.com/az4521/TachiyomiAZ.git src
+
+      - name: Setel khusus J2 Pro (armeabi-v7a, tanpa updater)
+        run: |
+          sed -i 's|abiFilters "armeabi-v7a", "arm64-v8a", "x86", "x86_64"|abiFilters "armeabi-v7a"|' src/app/build.gradle
+          sed -i 's|buildConfigField "boolean", "INCLUDE_UPDATER", "true"|buildConfigField "boolean", "INCLUDE_UPDATER", "false"|g' src/app/build.gradle
+
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+
+      - name: Siapkan Android SDK
+        run: |
+          SDK="${ANDROID_HOME:-/usr/local/lib/android/sdk}"
+          echo "ANDROID_HOME=$SDK" >> "$GITHUB_ENV"
+          echo "ANDROID_SDK_ROOT=$SDK" >> "$GITHUB_ENV"
+          yes | "$SDK/cmdline-tools/latest/bin/sdkmanager" --licenses > /dev/null || true
+
+      - name: Build APK v8.9.2-AZ api21 (Android 5-7, tanpa updater)
+        working-directory: src
+        run: |
+          chmod +x gradlew
+          ./gradlew assembleDevApi21Release --no-daemon
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: TachiyomiAZ-v8.9.2-J2Pro-Android7-NoUpdate
+          path: src/app/build/outputs/apk/devApi21/release/*.apk
