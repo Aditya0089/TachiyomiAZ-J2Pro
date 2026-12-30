@@ -13,10 +13,79 @@ jobs:
         run: |
           git clone --depth 1 --branch v8.9.2-AZ https://github.com/az4521/TachiyomiAZ.git src
 
-      - name: Setel khusus J2 Pro (armeabi-v7a, tanpa updater)
+      - name: Patch Tahap 1 - J2 Pro, Bahasa ID, Hapus Changelog & Menu
         run: |
+          # 1. Target J2 Pro (armeabi-v7a) & matikan auto-updater
           sed -i 's|abiFilters "armeabi-v7a", "arm64-v8a", "x86", "x86_64"|abiFilters "armeabi-v7a"|' src/app/build.gradle
           sed -i 's|buildConfigField "boolean", "INCLUDE_UPDATER", "true"|buildConfigField "boolean", "INCLUDE_UPDATER", "false"|g' src/app/build.gradle
+
+          # 2. Pastikan resource Bahasa Indonesia terbaca (values-in <-> values-id)
+          if [ -d "src/app/src/main/res/values-in" ] && [ ! -d "src/app/src/main/res/values-id" ]; then
+            cp -r src/app/src/main/res/values-in src/app/src/main/res/values-id
+          elif [ -d "src/app/src/main/res/values-id" ] && [ ! -d "src/app/src/main/res/values-in" ]; then
+            cp -r src/app/src/main/res/values-id src/app/src/main/res/values-in
+          fi
+
+          # 3. Hilangkan popup Changelog
+          find src/app/src/main/java -name "*ChangelogDialogController*.kt" -exec sed -i 's/showDialog(router)/Unit/g' {} +
+          find src/app/src/main/java -name "MainActivity.kt" -exec sed -i 's/ChangelogDialogController().showDialog(router)/Unit/g' {} +
+
+          # 4. Sembunyikan fitur-fitur di Settings & Menu secara aman (isVisible = false)
+          python3 - << 'PY'
+          import os, re, glob
+
+          root = 'src/app/src/main/java'
+          hide_keys = [
+              'pref_lang', 'lang',
+              'download_only_over_wifi', 'download_new', 'remove_exclude_categories',
+              'disallow_non_ascii_filenames', 'ascii_only_filenames',
+              'automatic_metadata_refresh', 'auto_refresh_metadata',
+              'eh_download_threads', 'download_threads',
+              'eh_aggressively_load_pages', 'aggressively_load_pages',
+              'eh_skip_queue_on_retry', 'skip_queue_on_retry',
+              'enable_doh', 'doh_provider',
+              'pref_refresh_library_metadata', 'pref_refresh_library_covers',
+              'pref_refresh_library_tracking', 'pref_dump_crash_logs',
+              'default_user_agent', 'pref_default_user_agent',
+              'extension_installer', 'pref_extension_installer',
+              'eh_enable_exhentai', 'is_hentai_enabled', 'pref_is_hentai_enabled',
+              'enable_delegated_sources', 'pref_enable_delegated_sources',
+              'enable_source_blacklist', 'pref_enable_source_blacklist',
+          ]
+
+          patched = 0
+          for path in glob.glob(os.path.join(root, 'eu/kanade/tachiyomi/ui/setting/*.kt')):
+              txt = open(path, encoding='utf-8').read()
+              orig = txt
+              for k in hide_keys:
+                  txt = re.sub(
+                      rf'(key\s*=\s*(?:Keys\.{re.escape(k)}|"{re.escape(k)}"))',
+                      r'\1\n                isVisible = false',
+                      txt
+                  )
+              if txt != orig:
+                  open(path, 'w', encoding='utf-8').write(txt)
+                  print("Patched settings:", os.path.basename(path))
+                  patched += 1
+
+          for path in glob.glob(os.path.join(root, 'eu/kanade/tachiyomi/ui/setting/SettingsAdvancedController.kt')):
+              txt = open(path, encoding='utf-8').read()
+              for label in ['R.string.label_extensions', 'R.string.pref_category_extensions', 'R.string.pref_category_hentai']:
+                  txt = re.sub(rf'(titleRes\s*=\s*{re.escape(label)})', r'\1\n                isVisible = false', txt)
+              open(path, 'w', encoding='utf-8').write(txt)
+
+          for mpath in glob.glob('src/app/src/main/res/menu/*.xml'):
+              mtxt = open(mpath, encoding='utf-8').read()
+              morig = mtxt
+              for mid in ['nav_drawer_browse', 'nav_drawer_extensions', 'nav_drawer_downloads', 'nav_drawer_tracking', 'nav_drawer_batch_add', 'nav_drawer_eh_batch_add']:
+                  mtxt = re.sub(rf'(android:id="@\+id/{mid}"[^>]*?)>', r'\1 android:visible="false">', mtxt)
+                  mtxt = mtxt.replace('android:visible="false" android:visible="false"', 'android:visible="false"')
+              if mtxt != morig:
+                  open(mpath, 'w', encoding='utf-8').write(mtxt)
+                  print("Patched menu:", os.path.basename(mpath))
+
+          print("=== Settings files patched:", patched)
+          PY
 
       - uses: actions/setup-java@v4
         with:
@@ -38,5 +107,5 @@ jobs:
 
       - uses: actions/upload-artifact@v4
         with:
-          name: TachiyomiAZ-v8.9.2-J2Pro-Android7-NoUpdate
+          name: TachiyomiAZ-v8.9.2-J2Pro-Tahap1
           path: src/app/build/outputs/apk/devApi21/release/*.apk
