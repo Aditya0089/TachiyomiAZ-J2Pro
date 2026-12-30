@@ -111,11 +111,11 @@ jobs:
               }
 
               public static File getLocalKomikDir() {
-                  return new File(Environment.getExternalStorageDirectory(), "TachiyomiAZ/local komik");
+                  return new File(Environment.getExternalStorageDirectory(), "TachiyomiAZ/local/komik");
               }
 
               public static File getLocalVideoDir() {
-                  return new File(Environment.getExternalStorageDirectory(), "TachiyomiAZ/local video");
+                  return new File(Environment.getExternalStorageDirectory(), "TachiyomiAZ/local/video");
               }
 
               public static File getKomikDir() {
@@ -607,9 +607,9 @@ jobs:
                   ensureAppFolders();
                   final List<String> labels = new ArrayList<>();
                   final List<String> paths = new ArrayList<>();
-                  labels.add("Local Komik (TachiyomiAZ/local komik)");
+                  labels.add("Local Komik (TachiyomiAZ/local/komik)");
                   paths.add(getLocalKomikDir().getAbsolutePath());
-                  labels.add("Local Video (TachiyomiAZ/local video)");
+                  labels.add("Local Video (TachiyomiAZ/local/video)");
                   paths.add(getLocalVideoDir().getAbsolutePath());
                   labels.add("Downloads / Terima (terpilah otomatis)");
                   paths.add(getDownloadsBase().getAbsolutePath());
@@ -1004,7 +1004,7 @@ jobs:
                   root.addView(bar);
 
                   emptyView = new TextView(this);
-                  emptyView.setText("Belum ada video di:\n" + WifiTransferHelper.getVideoDir().getAbsolutePath());
+                  emptyView.setText("Belum ada video di:\n" + WifiTransferHelper.getLocalVideoDir().getAbsolutePath());
                   emptyView.setPadding(32, 48, 32, 32);
                   emptyView.setGravity(Gravity.CENTER);
                   emptyView.setTextColor(Color.parseColor("#666666"));
@@ -1479,7 +1479,7 @@ jobs:
           RENAME_STRINGS = {
               "pref_category_about": "Transfer WiFi",
               "label_about": "Transfer WiFi",
-              "local_source": "Sumber lokal komik",
+              "local_source": "Sumber lokal",
           }
           def_dir = os.path.join(RES, "values")
           for fn in sorted(os.listdir(def_dir)):
@@ -1609,7 +1609,7 @@ jobs:
                   if "LocalSource" in fn and fn.endswith(".kt"):
                       p = os.path.join(root, fn)
                       lt = open(p, encoding="utf-8", errors="replace").read()
-                      nlt = lt.replace('"/local"', '"/local komik"').replace('"local"', '"local komik"')
+                      nlt = lt.replace('"/local"', '"/local/komik"').replace('"local"', '"local/komik"')
                       if nlt != lt:
                           open(p, "w", encoding="utf-8").write(nlt)
                           print("Redirected LocalSource folder to local komik in", p)
@@ -1684,47 +1684,89 @@ jobs:
                       txt = open(p, encoding="utf-8", errors="replace").read()
                       txt = re.sub(r'(override fun onCreateOptionsMenu\([^)]*\)\s*\{)', r'\1\n        menu.clear()\n        return', txt)
                       txt = re.sub(r'(override fun onPrepareOptionsMenu\([^)]*\)\s*\{)', r'\1\n        menu.clear()\n        return', txt)
-                      if "Sumber lokal video" not in txt:
-                          inject_src_vid = r'''\1
+                      open(p, "w", encoding="utf-8").write(txt)
+                  elif fn == "BrowseSourceController.kt":
+                      p = os.path.join(root, fn)
+                      txt = open(p, encoding="utf-8", errors="replace").read()
+                      if "browse_komik_video_bar" not in txt:
+                          inject_bs = r'''\1
                   try {
                       val ctx = view.context
                       val vg = view as? android.view.ViewGroup
-                      if (vg != null && vg.findViewWithTag<android.view.View>("local_video_source_card") == null) {
-                          val card = android.widget.LinearLayout(ctx).apply {
-                              tag = "local_video_source_card"
+                      if (vg != null && vg.findViewWithTag<android.view.View>("browse_komik_video_bar") == null) {
+                          val bar = android.widget.LinearLayout(ctx).apply {
+                              tag = "browse_komik_video_bar"
                               orientation = android.widget.LinearLayout.HORIZONTAL
-                              setBackgroundColor(android.graphics.Color.WHITE)
-                              setPadding(36, 28, 36, 28)
-                              gravity = android.view.Gravity.CENTER_VERTICAL
-                              elevation = 4f
+                              setBackgroundColor(android.graphics.Color.parseColor("#F5F5F5"))
+                              setPadding(0, 8, 0, 8)
+                          }
+                          val bKomik = android.widget.Button(ctx).apply {
+                              text = "Komik"
+                              setBackgroundColor(android.graphics.Color.TRANSPARENT)
+                              setTextColor(android.graphics.Color.parseColor("#2196F3"))
+                          }
+                          val bVideo = android.widget.Button(ctx).apply {
+                              text = "Video"
+                              setBackgroundColor(android.graphics.Color.TRANSPARENT)
+                              setTextColor(android.graphics.Color.parseColor("#555555"))
                               setOnClickListener {
                                   ctx.startActivity(android.content.Intent(ctx, eu.kanade.tachiyomi.ui.video.VideoLibraryActivity::class.java))
                               }
                           }
-                          val lbl = android.widget.TextView(ctx).apply {
-                              text = "Sumber lokal video"
-                              setTextColor(android.graphics.Color.parseColor("#222222"))
-                              textSize = 15f
-                              layoutParams = android.widget.LinearLayout.LayoutParams(0, android.view.ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
-                          }
-                          val btn = android.widget.TextView(ctx).apply {
-                              text = "JELAJAHI"
-                              setTextColor(android.graphics.Color.parseColor("#2196F3"))
-                              textSize = 13f
-                          }
-                          card.addView(lbl)
-                          card.addView(btn)
-                          val clp = android.widget.FrameLayout.LayoutParams(
+                          bar.addView(bKomik, android.widget.LinearLayout.LayoutParams(0, android.view.ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
+                          bar.addView(bVideo, android.widget.LinearLayout.LayoutParams(0, android.view.ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
+                          val blp = android.widget.FrameLayout.LayoutParams(
                               android.view.ViewGroup.LayoutParams.MATCH_PARENT,
                               android.view.ViewGroup.LayoutParams.WRAP_CONTENT,
-                              android.view.Gravity.TOP
-                          ).apply { topMargin = 240; leftMargin = 24; rightMargin = 24 }
-                          vg.addView(card, clp)
+                              android.view.Gravity.BOTTOM
+                          )
+                          vg.addView(bar, blp)
                       }
                   } catch (_: Throwable) {}
           '''
-                          txt = re.sub(r'(override fun onViewCreated\(view: View\)\s*\{)', inject_src_vid, txt, count=1)
-                      open(p, "w", encoding="utf-8").write(txt)
+                          txt = re.sub(r'(override fun onViewCreated\(view: View\)\s*\{)', inject_bs, txt, count=1)
+                          open(p, "w", encoding="utf-8").write(txt)
+                  elif fn == "CategoryController.kt":
+                      p = os.path.join(root, fn)
+                      txt = open(p, encoding="utf-8", errors="replace").read()
+                      if "cat_filter_komik_video" not in txt:
+                          inject_cat = r'''\1
+                  try {
+                      val ctx = view.context
+                      val vg = view as? android.view.ViewGroup
+                      if (vg != null && vg.findViewWithTag<android.view.View>("cat_filter_komik_video") == null) {
+                          val bar = android.widget.LinearLayout(ctx).apply {
+                              tag = "cat_filter_komik_video"
+                              orientation = android.widget.LinearLayout.HORIZONTAL
+                              setBackgroundColor(android.graphics.Color.parseColor("#F5F5F5"))
+                              setPadding(0, 6, 0, 6)
+                          }
+                          val bKomik = android.widget.Button(ctx).apply {
+                              text = "Kategori Komik"
+                              setBackgroundColor(android.graphics.Color.TRANSPARENT)
+                              setTextColor(android.graphics.Color.parseColor("#2196F3"))
+                          }
+                          val bVideo = android.widget.Button(ctx).apply {
+                              text = "Kategori Video"
+                              setBackgroundColor(android.graphics.Color.TRANSPARENT)
+                              setTextColor(android.graphics.Color.parseColor("#555555"))
+                              setOnClickListener {
+                                  ctx.startActivity(android.content.Intent(ctx, eu.kanade.tachiyomi.ui.video.VideoLibraryActivity::class.java))
+                              }
+                          }
+                          bar.addView(bKomik, android.widget.LinearLayout.LayoutParams(0, android.view.ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
+                          bar.addView(bVideo, android.widget.LinearLayout.LayoutParams(0, android.view.ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
+                          val blp = android.widget.FrameLayout.LayoutParams(
+                              android.view.ViewGroup.LayoutParams.MATCH_PARENT,
+                              android.view.ViewGroup.LayoutParams.WRAP_CONTENT,
+                              android.view.Gravity.TOP
+                          )
+                          vg.addView(bar, blp)
+                      }
+                  } catch (_: Throwable) {}
+          '''
+                          txt = re.sub(r'(override fun onViewCreated\(view: View\)\s*\{)', inject_cat, txt, count=1)
+                          open(p, "w", encoding="utf-8").write(txt)
                   elif fn == "MainActivity.kt":
                       p = os.path.join(root, fn)
                       txt = open(p, encoding="utf-8", errors="replace").read()
