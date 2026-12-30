@@ -1725,29 +1725,51 @@ jobs:
 
           import android.app.Activity;
           import android.app.AlertDialog;
+          import android.app.Dialog;
           import android.content.Context;
           import android.content.DialogInterface;
           import android.content.Intent;
           import android.content.SharedPreferences;
+          import android.graphics.Bitmap;
           import android.graphics.Color;
           import android.graphics.Typeface;
+          import android.graphics.drawable.ColorDrawable;
+          import android.graphics.drawable.GradientDrawable;
+          import android.media.ThumbnailUtils;
           import android.os.Bundle;
+          import android.os.Handler;
+          import android.os.Looper;
+          import android.provider.MediaStore;
+          import android.text.Editable;
+          import android.text.TextWatcher;
+          import android.util.LruCache;
+          import android.util.TypedValue;
           import android.view.Gravity;
           import android.view.View;
           import android.view.ViewGroup;
-          import android.widget.AdapterView;
-          import android.widget.ArrayAdapter;
-          import android.widget.Button;
+          import android.view.Window;
+          import android.widget.BaseAdapter;
+          import android.widget.EditText;
+          import android.widget.FrameLayout;
+          import android.widget.GridView;
+          import android.widget.ImageView;
           import android.widget.LinearLayout;
           import android.widget.ListView;
           import android.widget.TextView;
           import android.widget.Toast;
 
           import java.io.File;
+          import java.text.SimpleDateFormat;
           import java.util.ArrayList;
           import java.util.Arrays;
           import java.util.Collections;
+          import java.util.Date;
+          import java.util.LinkedHashMap;
           import java.util.List;
+          import java.util.Locale;
+          import java.util.Map;
+          import java.util.concurrent.ExecutorService;
+          import java.util.concurrent.Executors;
 
           import eu.kanade.tachiyomi.ui.setting.WifiTransferHelper;
 
@@ -1763,10 +1785,63 @@ jobs:
               public static final String KEY_GESTURES = "video_gestures";
 
               private static final List<String> VIDEO_EXT = Arrays.asList(".mp4", ".mkv", ".webm", ".avi", ".3gp", ".mov", ".m4v");
-              private final List<File> videoFiles = new ArrayList<>();
-              private final List<String> videoLabels = new ArrayList<>();
-              private ArrayAdapter<String> adapter;
+              private static final LruCache<String, Bitmap> thumbCache = new LruCache<>(24);
+              private static final ExecutorService thumbPool = Executors.newFixedThreadPool(2);
+              private final Handler ui = new Handler(Looper.getMainLooper());
+
+              private static class VideoEntry {
+                  String title;
+                  List<File> episodes = new ArrayList<>();
+                  long totalSize = 0;
+                  long lastModified = 0;
+                  File thumbSource;
+              }
+
+              private final List<VideoEntry> allEntries = new ArrayList<>();
+              private final List<VideoEntry> shownEntries = new ArrayList<>();
+              private BaseAdapter gridAdapter;
               private TextView emptyView;
+              private EditText searchBox;
+
+              private int dp(float v) {
+                  return (int) TypedValue.applyDimension(TypedValue.COMPLEX_UNIT_DIP, v, getResources().getDisplayMetrics());
+              }
+
+              private GradientDrawable rr(int fill, int stroke, int strokePx, float radiusPx) {
+                  GradientDrawable gd = new GradientDrawable();
+                  gd.setColor(fill);
+                  gd.setCornerRadius(radiusPx);
+                  if (strokePx > 0) gd.setStroke(strokePx, stroke);
+                  return gd;
+              }
+
+              private void loadThumbAsync(final File file, final ImageView target) {
+                  if (file == null) return;
+                  final String key = file.getAbsolutePath();
+                  target.setTag(key);
+                  Bitmap cached = thumbCache.get(key);
+                  if (cached != null) {
+                      target.setImageBitmap(cached);
+                      return;
+                  }
+                  target.setImageDrawable(null);
+                  target.setBackgroundColor(Color.parseColor("#1F2937"));
+                  thumbPool.execute(new Runnable() {
+                      @Override public void run() {
+                          try {
+                              final Bitmap bm = ThumbnailUtils.createVideoThumbnail(key, MediaStore.Images.Thumbnails.MINI_KIND);
+                              if (bm != null) {
+                                  thumbCache.put(key, bm);
+                                  ui.post(new Runnable() {
+                                      @Override public void run() {
+                                          if (key.equals(target.getTag())) target.setImageBitmap(bm);
+                                      }
+                                  });
+                              }
+                          } catch (Throwable ignored) {}
+                      }
+                  });
+              }
 
               @Override
               protected void onCreate(Bundle savedInstanceState) {
@@ -1775,117 +1850,450 @@ jobs:
 
                   LinearLayout root = new LinearLayout(this);
                   root.setOrientation(LinearLayout.VERTICAL);
-                  root.setBackgroundColor(Color.parseColor("#FFFFFF"));
+                  root.setBackgroundColor(Color.WHITE);
 
+                  // Clean white TachiyomiAZ AppBar
                   LinearLayout bar = new LinearLayout(this);
                   bar.setOrientation(LinearLayout.HORIZONTAL);
-                  bar.setBackgroundColor(Color.parseColor("#2196F3"));
-                  bar.setPadding(24, 28, 16, 28);
+                  bar.setBackgroundColor(Color.WHITE);
                   bar.setGravity(Gravity.CENTER_VERTICAL);
+                  bar.setPadding(dp(4), dp(8), dp(8), dp(8));
+
+                  TextView btnBack = new TextView(this);
+                  btnBack.setText("←");
+                  btnBack.setTextColor(Color.parseColor("#111827"));
+                  btnBack.setTextSize(22);
+                  btnBack.setGravity(Gravity.CENTER);
+                  btnBack.setPadding(dp(12), dp(6), dp(12), dp(6));
+                  btnBack.setOnClickListener(new View.OnClickListener() { @Override public void onClick(View v) { finish(); } });
+                  bar.addView(btnBack);
 
                   TextView title = new TextView(this);
-                  title.setText("Video Lokal");
-                  title.setTextColor(Color.WHITE);
+                  title.setText("Sumber lokal");
+                  title.setTextColor(Color.parseColor("#111827"));
                   title.setTextSize(19);
                   title.setTypeface(null, Typeface.BOLD);
-                  LinearLayout.LayoutParams tlp = new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f);
-                  bar.addView(title, tlp);
+                  bar.addView(title, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
 
-                  Button btnScan = new Button(this);
-                  btnScan.setText("Scan");
-                  btnScan.setOnClickListener(new View.OnClickListener() {
-                      @Override public void onClick(View v) { scanVideos(); }
+                  TextView btnSearch = new TextView(this);
+                  btnSearch.setText("🔍");
+                  btnSearch.setTextSize(17);
+                  btnSearch.setPadding(dp(10), dp(6), dp(10), dp(6));
+                  btnSearch.setOnClickListener(new View.OnClickListener() {
+                      @Override public void onClick(View v) {
+                          searchBox.setVisibility(searchBox.getVisibility() == View.VISIBLE ? View.GONE : View.VISIBLE);
+                      }
                   });
-                  bar.addView(btnScan);
+                  bar.addView(btnSearch);
 
-                  Button btnCfg = new Button(this);
-                  btnCfg.setText("Setelan");
-                  btnCfg.setOnClickListener(new View.OnClickListener() {
-                      @Override public void onClick(View v) { showVideoSettings(); }
-                  });
+                  TextView btnCfg = new TextView(this);
+                  btnCfg.setText("⚙");
+                  btnCfg.setTextColor(Color.parseColor("#111827"));
+                  btnCfg.setTextSize(20);
+                  btnCfg.setPadding(dp(10), dp(6), dp(10), dp(6));
+                  btnCfg.setOnClickListener(new View.OnClickListener() { @Override public void onClick(View v) { showVideoSettings(); } });
                   bar.addView(btnCfg);
-                  root.addView(bar);
+                  root.addView(bar, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(56)));
+
+                  View div1 = new View(this);
+                  div1.setBackgroundColor(Color.parseColor("#E5E7EB"));
+                  root.addView(div1, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 1));
+
+                  // Optional inline search box
+                  searchBox = new EditText(this);
+                  searchBox.setHint("Cari video...");
+                  searchBox.setSingleLine(true);
+                  searchBox.setTextSize(14);
+                  searchBox.setPadding(dp(16), dp(10), dp(16), dp(10));
+                  searchBox.setVisibility(View.GONE);
+                  searchBox.addTextChangedListener(new TextWatcher() {
+                      @Override public void beforeTextChanged(CharSequence s, int st, int c, int a) {}
+                      @Override public void onTextChanged(CharSequence s, int st, int b, int c) { applyFilter(); }
+                      @Override public void afterTextChanged(Editable s) {}
+                  });
+                  root.addView(searchBox);
+
+                  // Matching KOMIK | VIDEO tab strip right under toolbar
+                  LinearLayout tabs = new LinearLayout(this);
+                  tabs.setOrientation(LinearLayout.HORIZONTAL);
+                  tabs.setBackgroundColor(Color.WHITE);
+
+                  LinearLayout tabKomikWrap = new LinearLayout(this);
+                  tabKomikWrap.setOrientation(LinearLayout.VERTICAL);
+                  tabKomikWrap.setGravity(Gravity.CENTER);
+                  TextView tKomik = new TextView(this);
+                  tKomik.setText("KOMIK");
+                  tKomik.setTextSize(13);
+                  tKomik.setTypeface(null, Typeface.BOLD);
+                  tKomik.setTextColor(Color.parseColor("#6B7280"));
+                  tKomik.setGravity(Gravity.CENTER);
+                  tKomik.setPadding(0, dp(12), 0, dp(12));
+                  tabKomikWrap.addView(tKomik);
+                  tabKomikWrap.setOnClickListener(new View.OnClickListener() { @Override public void onClick(View v) { finish(); } });
+                  tabs.addView(tabKomikWrap, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+
+                  LinearLayout tabVidWrap = new LinearLayout(this);
+                  tabVidWrap.setOrientation(LinearLayout.VERTICAL);
+                  tabVidWrap.setGravity(Gravity.CENTER);
+                  TextView tVid = new TextView(this);
+                  tVid.setText("VIDEO");
+                  tVid.setTextSize(13);
+                  tVid.setTypeface(null, Typeface.BOLD);
+                  tVid.setTextColor(Color.parseColor("#2196F3"));
+                  tVid.setGravity(Gravity.CENTER);
+                  tVid.setPadding(0, dp(12), 0, dp(10));
+                  tabVidWrap.addView(tVid);
+                  View ind = new View(this);
+                  ind.setBackgroundColor(Color.parseColor("#2196F3"));
+                  tabVidWrap.addView(ind, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(2)));
+                  tabs.addView(tabVidWrap, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+                  root.addView(tabs);
+
+                  View div2 = new View(this);
+                  div2.setBackgroundColor(Color.parseColor("#F3F4F6"));
+                  root.addView(div2, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 1));
 
                   emptyView = new TextView(this);
                   emptyView.setText("Belum ada video di:\n" + WifiTransferHelper.getLocalVideoDir().getAbsolutePath());
-                  emptyView.setPadding(32, 48, 32, 32);
+                  emptyView.setPadding(dp(24), dp(48), dp(24), dp(24));
                   emptyView.setGravity(Gravity.CENTER);
-                  emptyView.setTextColor(Color.parseColor("#666666"));
+                  emptyView.setTextColor(Color.parseColor("#6B7280"));
                   root.addView(emptyView);
 
-                  ListView lv = new ListView(this);
-                  adapter = new ArrayAdapter<>(this, android.R.layout.simple_list_item_1, videoLabels);
-                  lv.setAdapter(adapter);
-                  lv.setOnItemClickListener(new AdapterView.OnItemClickListener() {
-                      @Override public void onItemClick(AdapterView<?> parent, View view, int position, long id) {
-                          if (position >= 0 && position < videoFiles.size()) {
-                              ArrayList<String> allPaths = new ArrayList<>();
-                              for (File f : videoFiles) allPaths.add(f.getAbsolutePath());
-                              Intent it = new Intent(VideoLibraryActivity.this, VideoPlayerActivity.class);
-                              it.putStringArrayListExtra("playlist", allPaths);
-                              it.putExtra("index", position);
-                              startActivity(it);
-                          }
+                  // 2-column poster grid matching TachiyomiAZ Sumber lokal
+                  final int cardW = (getResources().getDisplayMetrics().widthPixels - dp(24)) / 2;
+                  final int cardH = (int) (cardW * 1.42f);
+
+                  gridAdapter = new BaseAdapter() {
+                      @Override public int getCount() { return shownEntries.size(); }
+                      @Override public Object getItem(int pos) { return shownEntries.get(pos); }
+                      @Override public long getItemId(int pos) { return pos; }
+                      @Override public View getView(int pos, View cv, ViewGroup parent) {
+                          final VideoEntry e = shownEntries.get(pos);
+                          FrameLayout card = new FrameLayout(VideoLibraryActivity.this);
+                          card.setBackground(rr(Color.parseColor("#1F2937"), 0, 0, dp(8)));
+                          card.setClipToOutline(true);
+                          card.setLayoutParams(new GridView.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, cardH));
+
+                          ImageView iv = new ImageView(VideoLibraryActivity.this);
+                          iv.setScaleType(ImageView.ScaleType.CENTER_CROP);
+                          card.addView(iv, new FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
+                          loadThumbAsync(e.thumbSource, iv);
+
+                          // Bottom dark gradient overlay with crisp white title
+                          GradientDrawable grad = new GradientDrawable(GradientDrawable.Orientation.TOP_BOTTOM,
+                                  new int[]{Color.TRANSPARENT, Color.parseColor("#CC000000")});
+                          View scrim = new View(VideoLibraryActivity.this);
+                          scrim.setBackground(grad);
+                          card.addView(scrim, new FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(72), Gravity.BOTTOM));
+
+                          TextView lbl = new TextView(VideoLibraryActivity.this);
+                          lbl.setText(e.title);
+                          lbl.setTextColor(Color.WHITE);
+                          lbl.setTextSize(12.5f);
+                          lbl.setTypeface(null, Typeface.BOLD);
+                          lbl.setMaxLines(2);
+                          lbl.setPadding(dp(8), dp(6), dp(8), dp(8));
+                          card.addView(lbl, new FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT, Gravity.BOTTOM));
+
+                          card.setOnClickListener(new View.OnClickListener() {
+                              @Override public void onClick(View v) { showEntryDetail(e); }
+                          });
+                          return card;
                       }
-                  });
-                  root.addView(lv, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f));
+                  };
 
-                  // Bottom 2-tab bar matching main screen
-                  LinearLayout bottom = new LinearLayout(this);
-                  bottom.setOrientation(LinearLayout.HORIZONTAL);
-                  bottom.setBackgroundColor(Color.parseColor("#F5F5F5"));
-                  bottom.setPadding(0, 8, 0, 8);
+                  GridView gv = new GridView(this);
+                  gv.setNumColumns(2);
+                  gv.setHorizontalSpacing(dp(8));
+                  gv.setVerticalSpacing(dp(8));
+                  gv.setPadding(dp(8), dp(8), dp(8), dp(8));
+                  gv.setClipToPadding(false);
+                  gv.setAdapter(gridAdapter);
+                  root.addView(gv, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f));
 
-                  Button tabKomik = new Button(this);
-                  tabKomik.setText("Komik");
-                  tabKomik.setBackgroundColor(Color.TRANSPARENT);
-                  tabKomik.setTextColor(Color.parseColor("#555555"));
-                  tabKomik.setOnClickListener(new View.OnClickListener() {
-                      @Override public void onClick(View v) { finish(); }
-                  });
-                  bottom.addView(tabKomik, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
-
-                  Button tabVideo = new Button(this);
-                  tabVideo.setText("Video");
-                  tabVideo.setBackgroundColor(Color.TRANSPARENT);
-                  tabVideo.setTextColor(Color.parseColor("#2196F3"));
-                  tabVideo.setTypeface(null, Typeface.BOLD);
-                  bottom.addView(tabVideo, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
-
-                  root.addView(bottom);
                   setContentView(root);
                   scanVideos();
               }
 
-              private void collect(File dir, List<File> out, int depth) {
-                  if (dir == null || !dir.exists() || !dir.isDirectory() || depth > 4) return;
-                  File[] ch = dir.listFiles();
+              private void showEntryDetail(final VideoEntry e) {
+                  final Dialog d = new Dialog(this, android.R.style.Theme_Light_NoTitleBar);
+                  LinearLayout root = new LinearLayout(this);
+                  root.setOrientation(LinearLayout.VERTICAL);
+                  root.setBackgroundColor(Color.WHITE);
+
+                  // AppBar
+                  LinearLayout bar = new LinearLayout(this);
+                  bar.setOrientation(LinearLayout.HORIZONTAL);
+                  bar.setBackgroundColor(Color.WHITE);
+                  bar.setGravity(Gravity.CENTER_VERTICAL);
+                  bar.setPadding(dp(4), dp(8), dp(8), dp(8));
+
+                  TextView back = new TextView(this);
+                  back.setText("←");
+                  back.setTextColor(Color.parseColor("#111827"));
+                  back.setTextSize(22);
+                  back.setPadding(dp(12), dp(6), dp(12), dp(6));
+                  back.setOnClickListener(new View.OnClickListener() { @Override public void onClick(View v) { d.dismiss(); } });
+                  bar.addView(back);
+
+                  TextView title = new TextView(this);
+                  title.setText(e.title);
+                  title.setTextColor(Color.parseColor("#111827"));
+                  title.setTextSize(17);
+                  title.setTypeface(null, Typeface.BOLD);
+                  title.setSingleLine(true);
+                  bar.addView(title, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+                  root.addView(bar, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(56)));
+
+                  // INFO | EPISODE tabs (matching INFO | BAB in TachiyomiAZ)
+                  LinearLayout tabBar = new LinearLayout(this);
+                  tabBar.setOrientation(LinearLayout.HORIZONTAL);
+                  tabBar.setBackgroundColor(Color.WHITE);
+
+                  final TextView tInfo = new TextView(this);
+                  tInfo.setText("INFO");
+                  tInfo.setTextSize(12.5f);
+                  tInfo.setTypeface(null, Typeface.BOLD);
+                  tInfo.setGravity(Gravity.CENTER);
+                  tInfo.setPadding(0, dp(12), 0, dp(12));
+
+                  final TextView tEp = new TextView(this);
+                  tEp.setText("EPISODE");
+                  tEp.setTextSize(12.5f);
+                  tEp.setTypeface(null, Typeface.BOLD);
+                  tEp.setGravity(Gravity.CENTER);
+                  tEp.setPadding(0, dp(12), 0, dp(12));
+
+                  tabBar.addView(tInfo, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+                  tabBar.addView(tEp, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+                  root.addView(tabBar);
+
+                  LinearLayout indRow = new LinearLayout(this);
+                  indRow.setOrientation(LinearLayout.HORIZONTAL);
+                  final View indInfo = new View(this);
+                  final View indEp = new View(this);
+                  indRow.addView(indInfo, new LinearLayout.LayoutParams(0, dp(2), 1f));
+                  indRow.addView(indEp, new LinearLayout.LayoutParams(0, dp(2), 1f));
+                  root.addView(indRow);
+
+                  FrameLayout content = new FrameLayout(this);
+
+                  // INFO pane
+                  final LinearLayout infoPane = new LinearLayout(this);
+                  infoPane.setOrientation(LinearLayout.VERTICAL);
+                  infoPane.setPadding(dp(16), dp(16), dp(16), dp(16));
+
+                  LinearLayout hero = new LinearLayout(this);
+                  hero.setOrientation(LinearLayout.HORIZONTAL);
+                  ImageView poster = new ImageView(this);
+                  poster.setScaleType(ImageView.ScaleType.CENTER_CROP);
+                  poster.setBackground(rr(Color.parseColor("#1F2937"), 0, 0, dp(8)));
+                  poster.setClipToOutline(true);
+                  LinearLayout.LayoutParams plp = new LinearLayout.LayoutParams(dp(106), dp(152));
+                  plp.rightMargin = dp(14);
+                  hero.addView(poster, plp);
+                  loadThumbAsync(e.thumbSource, poster);
+
+                  LinearLayout meta = new LinearLayout(this);
+                  meta.setOrientation(LinearLayout.VERTICAL);
+                  TextView mtTitle = new TextView(this);
+                  mtTitle.setText(e.title);
+                  mtTitle.setTextSize(16);
+                  mtTitle.setTypeface(null, Typeface.BOLD);
+                  mtTitle.setTextColor(Color.parseColor("#111827"));
+                  meta.addView(mtTitle);
+
+                  String dateStr = new SimpleDateFormat("dd/MM/yy", Locale.getDefault()).format(new Date(e.lastModified));
+                  TextView mtInfo = new TextView(this);
+                  mtInfo.setText("Total episode: " + e.episodes.size()
+                          + "\nUkuran: " + WifiTransferHelper.humanSize(e.totalSize)
+                          + "\nDiperbarui: " + dateStr
+                          + "\nSumber: Sumber lokal");
+                  mtInfo.setTextSize(12.5f);
+                  mtInfo.setTextColor(Color.parseColor("#4B5563"));
+                  mtInfo.setPadding(0, dp(8), 0, 0);
+                  meta.addView(mtInfo);
+                  hero.addView(meta, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+                  infoPane.addView(hero);
+
+                  TextView playBtn = new TextView(this);
+                  playBtn.setText("▶   PUTAR SEKARANG");
+                  playBtn.setTextColor(Color.WHITE);
+                  playBtn.setTextSize(13.5f);
+                  playBtn.setTypeface(null, Typeface.BOLD);
+                  playBtn.setGravity(Gravity.CENTER);
+                  playBtn.setPadding(0, dp(12), 0, dp(12));
+                  playBtn.setBackground(rr(Color.parseColor("#2196F3"), 0, 0, dp(10)));
+                  LinearLayout.LayoutParams pblp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+                  pblp.topMargin = dp(20);
+                  playBtn.setOnClickListener(new View.OnClickListener() {
+                      @Override public void onClick(View v) { playEpisode(e, 0); }
+                  });
+                  infoPane.addView(playBtn, pblp);
+                  content.addView(infoPane);
+
+                  // EPISODE pane (clean rows + blue Play FAB matching SS 4)
+                  final FrameLayout epPane = new FrameLayout(this);
+                  ListView lv = new ListView(this);
+                  lv.setDivider(new ColorDrawable(Color.parseColor("#E5E7EB")));
+                  lv.setDividerHeight(1);
+                  final BaseAdapter epAdapter = new BaseAdapter() {
+                      @Override public int getCount() { return e.episodes.size(); }
+                      @Override public Object getItem(int pos) { return e.episodes.get(pos); }
+                      @Override public long getItemId(int pos) { return pos; }
+                      @Override public View getView(final int pos, View cv, ViewGroup parent) {
+                          File f = e.episodes.get(pos);
+                          LinearLayout row = new LinearLayout(VideoLibraryActivity.this);
+                          row.setOrientation(LinearLayout.VERTICAL);
+                          row.setPadding(dp(16), dp(14), dp(16), dp(14));
+                          TextView en = new TextView(VideoLibraryActivity.this);
+                          en.setText(f.getName());
+                          en.setTextSize(14);
+                          en.setTypeface(null, Typeface.BOLD);
+                          en.setTextColor(Color.parseColor("#111827"));
+                          row.addView(en);
+                          TextView es = new TextView(VideoLibraryActivity.this);
+                          String ds = new SimpleDateFormat("dd/MM/yy", Locale.getDefault()).format(new Date(f.lastModified()));
+                          es.setText(ds + "  •  " + WifiTransferHelper.humanSize(f.length()));
+                          es.setTextSize(12);
+                          es.setTextColor(Color.parseColor("#6B7280"));
+                          es.setPadding(0, dp(3), 0, 0);
+                          row.addView(es);
+                          row.setOnClickListener(new View.OnClickListener() {
+                              @Override public void onClick(View v) { playEpisode(e, pos); }
+                          });
+                          return row;
+                      }
+                  };
+                  lv.setAdapter(epAdapter);
+                  epPane.addView(lv, new FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
+
+                  TextView fab = new TextView(this);
+                  fab.setText("▶");
+                  fab.setTextColor(Color.WHITE);
+                  fab.setTextSize(18);
+                  fab.setGravity(Gravity.CENTER);
+                  fab.setBackground(rr(Color.parseColor("#2196F3"), 0, 0, dp(999)));
+                  fab.setElevation(dp(6));
+                  FrameLayout.LayoutParams flp = new FrameLayout.LayoutParams(dp(56), dp(56), Gravity.BOTTOM | Gravity.END);
+                  flp.bottomMargin = dp(20);
+                  flp.rightMargin = dp(20);
+                  fab.setOnClickListener(new View.OnClickListener() { @Override public void onClick(View v) { playEpisode(e, 0); } });
+                  epPane.addView(fab, flp);
+                  epPane.setVisibility(View.GONE);
+                  content.addView(epPane);
+
+                  root.addView(content, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f));
+
+                  final Runnable showInfo = new Runnable() {
+                      @Override public void run() {
+                          infoPane.setVisibility(View.VISIBLE);
+                          epPane.setVisibility(View.GONE);
+                          tInfo.setTextColor(Color.parseColor("#111827"));
+                          tEp.setTextColor(Color.parseColor("#6B7280"));
+                          indInfo.setBackgroundColor(Color.parseColor("#111827"));
+                          indEp.setBackgroundColor(Color.TRANSPARENT);
+                      }
+                  };
+                  final Runnable showEp = new Runnable() {
+                      @Override public void run() {
+                          infoPane.setVisibility(View.GONE);
+                          epPane.setVisibility(View.VISIBLE);
+                          tInfo.setTextColor(Color.parseColor("#6B7280"));
+                          tEp.setTextColor(Color.parseColor("#111827"));
+                          indInfo.setBackgroundColor(Color.TRANSPARENT);
+                          indEp.setBackgroundColor(Color.parseColor("#111827"));
+                      }
+                  };
+                  tInfo.setOnClickListener(new View.OnClickListener() { @Override public void onClick(View v) { showInfo.run(); } });
+                  tEp.setOnClickListener(new View.OnClickListener() { @Override public void onClick(View v) { showEp.run(); } });
+                  showInfo.run();
+
+                  d.setContentView(root);
+                  d.show();
+              }
+
+              private void playEpisode(VideoEntry e, int index) {
+                  ArrayList<String> paths = new ArrayList<>();
+                  for (File f : e.episodes) paths.add(f.getAbsolutePath());
+                  Intent it = new Intent(this, VideoPlayerActivity.class);
+                  it.putStringArrayListExtra("playlist", paths);
+                  it.putExtra("index", index);
+                  startActivity(it);
+              }
+
+              private boolean isVideo(File f) {
+                  String n = f.getName().toLowerCase();
+                  for (String ext : VIDEO_EXT) if (n.endsWith(ext)) return true;
+                  return false;
+              }
+
+              private void scanIntoGroups(File rootDir, Map<String, VideoEntry> map) {
+                  if (rootDir == null || !rootDir.exists() || !rootDir.isDirectory()) return;
+                  File[] ch = rootDir.listFiles();
                   if (ch == null) return;
                   for (File f : ch) {
                       if (f.isHidden()) continue;
-                      if (f.isDirectory()) collect(f, out, depth + 1);
-                      else {
-                          String n = f.getName().toLowerCase();
-                          for (String ext : VIDEO_EXT) {
-                              if (n.endsWith(ext)) { out.add(f); break; }
+                      if (f.isDirectory()) {
+                          List<File> subVids = new ArrayList<>();
+                          collectSub(f, subVids, 0);
+                          if (!subVids.isEmpty()) {
+                              Collections.sort(subVids);
+                              VideoEntry ve = new VideoEntry();
+                              ve.title = f.getName();
+                              ve.episodes.addAll(subVids);
+                              ve.thumbSource = subVids.get(0);
+                              for (File sv : subVids) {
+                                  ve.totalSize += sv.length();
+                                  if (sv.lastModified() > ve.lastModified) ve.lastModified = sv.lastModified();
+                              }
+                              map.put(f.getAbsolutePath(), ve);
                           }
+                      } else if (isVideo(f)) {
+                          VideoEntry ve = new VideoEntry();
+                          String nm = f.getName();
+                          int dot = nm.lastIndexOf('.');
+                          ve.title = dot > 0 ? nm.substring(0, dot) : nm;
+                          ve.episodes.add(f);
+                          ve.thumbSource = f;
+                          ve.totalSize = f.length();
+                          ve.lastModified = f.lastModified();
+                          map.put(f.getAbsolutePath(), ve);
                       }
                   }
               }
 
+              private void collectSub(File dir, List<File> out, int depth) {
+                  if (dir == null || !dir.exists() || depth > 3) return;
+                  File[] ch = dir.listFiles();
+                  if (ch == null) return;
+                  for (File f : ch) {
+                      if (f.isHidden()) continue;
+                      if (f.isDirectory()) collectSub(f, out, depth + 1);
+                      else if (isVideo(f)) out.add(f);
+                  }
+              }
+
               private void scanVideos() {
-                  videoFiles.clear();
-                  videoLabels.clear();
-                  collect(WifiTransferHelper.getLocalVideoDir(), videoFiles, 0);
+                  Map<String, VideoEntry> map = new LinkedHashMap<>();
+                  scanIntoGroups(WifiTransferHelper.getLocalVideoDir(), map);
                   SharedPreferences sp = getSharedPreferences(PREF, Context.MODE_PRIVATE);
                   String extra = sp.getString(KEY_EXTRA_DIR, "");
-                  if (!extra.isEmpty()) collect(new File(extra), videoFiles, 0);
-                  Collections.sort(videoFiles);
-                  for (File f : videoFiles) {
-                      videoLabels.add(f.getName() + "  (" + WifiTransferHelper.humanSize(f.length()) + ")");
+                  if (!extra.isEmpty()) scanIntoGroups(new File(extra), map);
+                  allEntries.clear();
+                  allEntries.addAll(map.values());
+                  applyFilter();
+              }
+
+              private void applyFilter() {
+                  String q = searchBox == null ? "" : searchBox.getText().toString().trim().toLowerCase();
+                  shownEntries.clear();
+                  for (VideoEntry e : allEntries) {
+                      if (q.isEmpty() || e.title.toLowerCase().contains(q)) shownEntries.add(e);
                   }
-                  emptyView.setVisibility(videoFiles.isEmpty() ? View.VISIBLE : View.GONE);
-                  adapter.notifyDataSetChanged();
+                  emptyView.setVisibility(shownEntries.isEmpty() ? View.VISIBLE : View.GONE);
+                  gridAdapter.notifyDataSetChanged();
               }
 
               private void showVideoSettings() {
@@ -1908,36 +2316,27 @@ jobs:
                           "Pilih Folder Tambahan (Internal/SD Card)"
                   };
                   new AlertDialog.Builder(this)
-                          .setTitle("Pengaturan Video (Yume)")
+                          .setTitle("Pengaturan Video")
                           .setItems(items, new DialogInterface.OnClickListener() {
                               @Override public void onClick(DialogInterface d, int w) {
                                   if (w == 0) {
-                                      final String[] spds = new String[]{"0.75x", "1.0x", "1.25x", "1.5x", "2.0x"};
                                       final float[] vals = new float[]{0.75f, 1.0f, 1.25f, 1.5f, 2.0f};
                                       new AlertDialog.Builder(VideoLibraryActivity.this)
                                               .setTitle("Kecepatan Default")
-                                              .setItems(spds, new DialogInterface.OnClickListener() {
-                                                  @Override public void onClick(DialogInterface d2, int i) {
-                                                      sp.edit().putFloat(KEY_SPEED, vals[i]).apply();
-                                                  }
+                                              .setItems(new String[]{"0.75x", "1.0x", "1.25x", "1.5x", "2.0x"}, new DialogInterface.OnClickListener() {
+                                                  @Override public void onClick(DialogInterface d2, int i) { sp.edit().putFloat(KEY_SPEED, vals[i]).apply(); }
                                               }).show();
                                   } else if (w == 1) {
                                       new AlertDialog.Builder(VideoLibraryActivity.this)
                                               .setTitle("Orientasi Default")
                                               .setItems(new String[]{"Otomatis", "Landscape", "Portrait"}, new DialogInterface.OnClickListener() {
-                                                  @Override public void onClick(DialogInterface d2, int i) {
-                                                      sp.edit().putInt(KEY_ORIENT, i).apply();
-                                                  }
+                                                  @Override public void onClick(DialogInterface d2, int i) { sp.edit().putInt(KEY_ORIENT, i).apply(); }
                                               }).show();
-                                  } else if (w == 2) {
-                                      sp.edit().putBoolean(KEY_REMEMBER_POS, !remPos).apply();
-                                  } else if (w == 3) {
-                                      sp.edit().putBoolean(KEY_AUTO_NEXT, !autoNext).apply();
-                                  } else if (w == 4) {
-                                      sp.edit().putBoolean(KEY_SHOW_HUD, !showHud).apply();
-                                  } else if (w == 5) {
-                                      sp.edit().putBoolean(KEY_GESTURES, !gestures).apply();
-                                  } else if (w == 6) {
+                                  } else if (w == 2) sp.edit().putBoolean(KEY_REMEMBER_POS, !remPos).apply();
+                                  else if (w == 3) sp.edit().putBoolean(KEY_AUTO_NEXT, !autoNext).apply();
+                                  else if (w == 4) sp.edit().putBoolean(KEY_SHOW_HUD, !showHud).apply();
+                                  else if (w == 5) sp.edit().putBoolean(KEY_GESTURES, !gestures).apply();
+                                  else if (w == 6) {
                                       List<File> roots = WifiTransferHelper.getStorageRoots(VideoLibraryActivity.this);
                                       if (!roots.isEmpty()) {
                                           WifiTransferHelper.browseStorage(VideoLibraryActivity.this, roots.get(0), new WifiTransferHelper.StatusListener() {
@@ -1948,7 +2347,6 @@ jobs:
                                           });
                                       }
                                   }
-                                  if (w >= 2 && w <= 5) Toast.makeText(VideoLibraryActivity.this, "Pengaturan disimpan", Toast.LENGTH_SHORT).show();
                               }
                           })
                           .setNegativeButton("Tutup", null).show();
@@ -2281,7 +2679,7 @@ jobs:
 
           RENAME_STRINGS = {
               "pref_category_about": "Transfer WiFi",
-              "label_about": "Transfer WiFi",
+              
               "local_source": "Sumber lokal",
           }
           def_dir = os.path.join(RES, "values")
