@@ -1,199 +1,1848 @@
 name: Build TachiyomiAZ v8.9.2 (Android 7 J2 Pro)
 
 on:
-  push:
-    branches: [ main, master ]
   workflow_dispatch:
+  push:
+    branches: [ main ]
 
 jobs:
   build:
     runs-on: ubuntu-latest
     steps:
-      - name: Ambil source resmi TachiyomiAZ v8.9.2-AZ
-        run: |
-          git clone --depth 1 --branch v8.9.2-AZ https://github.com/az4521/TachiyomiAZ.git src
+      - name: Checkout repo
+        uses: actions/checkout@v4
 
-      - name: Patch Lengkap - J2 Pro, Force Bahasa ID, Bersih 100%
-        run: |
-          sed -i 's|abiFilters "armeabi-v7a", "arm64-v8a", "x86", "x86_64"|abiFilters "armeabi-v7a"|' src/app/build.gradle
-          sed -i 's|buildConfigField "boolean", "INCLUDE_UPDATER", "true"|buildConfigField "boolean", "INCLUDE_UPDATER", "false"|g' src/app/build.gradle
-
-          find src/app/src/main/java -name "*ChangelogDialogController*.kt" -exec sed -i 's/showDialog(router)/Unit/g' {} +
-          find src/app/src/main/java -name "MainActivity.kt" -exec sed -i 's/ChangelogDialogController().showDialog(router)/Unit/g' {} +
-
-          python3 - << 'PY'
-          import os, re, glob, xml.etree.ElementTree as ET
-
-          ET.register_namespace('xliff', 'urn:oasis:names:tc:xliff:document:1.2')
-          ET.register_namespace('tools', 'http://schemas.android.com/tools')
-          ET.register_namespace('android', 'http://schemas.android.com/apk/res/android')
-
-          target_texts = [
-              "Automatically solve captcha",
-              "Automatically refresh metadata",
-              "Download threads",
-              "Aggressively load pages",
-              "Skip queue on retry",
-              "Disallow non-ASCII filenames",
-              "Only download over Wi-Fi",
-              "Download new chapters",
-              "DNS over HTTPS (DoH)",
-              "Refresh library metadata",
-              "Refresh library manga covers",
-              "Refresh tracking",
-              "Dump crash logs",
-              "Default user agent string",
-              "Enable integrated hentai features",
-              "Enable delegated sources",
-              "Enable source blacklist",
-              "Installer",
-              "Language",
-              "Extensions",
-          ]
-          target_lower = {t.lower() for t in target_texts}
-          target_res_names = set()
-
-          for sp in glob.glob('src/app/src/main/res/values/strings*.xml'):
-              try:
-                  tree = ET.parse(sp)
-                  for el in tree.getroot().findall('string'):
-                      name = el.attrib.get('name', '')
-                      text = ''.join(el.itertext()).strip().lower()
-                      if name and text in target_lower:
-                          target_res_names.add(name)
-              except Exception:
-                  pass
-          print("Matched string IDs:", sorted(target_res_names))
-
-          # Sembunyikan item Settings by R.string.* DAN hardcoded English title = "..."
-          patched_count = 0
-          for path in glob.glob('src/app/src/main/java/eu/kanade/tachiyomi/ui/setting/*.kt'):
-              lines = open(path, encoding='utf-8').readlines()
-              new_lines = []
-              changed = False
-              for line in lines:
-                  new_lines.append(line)
-                  matched = False
-                  # 1. Match R.string.<id>
-                  for rname in target_res_names:
-                      if f'R.string.{rname}' in line and ('titleRes' in line or 'title =' in line or 'title=' in line):
-                          matched = True
-                          print(f"  HIDE-RES {os.path.basename(path)}: R.string.{rname}")
-                          break
-                  # 2. Match hardcoded English literal title = "..."
-                  if not matched and ('title =' in line or 'title=' in line):
-                      ll = line.lower()
-                      for lit in target_lower:
-                          if f'"{lit}"' in ll:
-                              matched = True
-                              print(f"  HIDE-LIT {os.path.basename(path)}: {lit}")
-                              break
-                  if matched:
-                      indent = re.match(r'^(\s*)', line).group(1)
-                      new_lines.append(f'{indent}isVisible = false\n')
-                      patched_count += 1
-                      changed = True
-              if changed:
-                  open(path, 'w', encoding='utf-8').writelines(new_lines)
-          print(f"Total Settings items hidden: {patched_count}")
-
-          # Sembunyikan Sinkronisasi (Tracking) & Jelajahi (Browse) di SettingsMainController.kt
-          smc = 'src/app/src/main/java/eu/kanade/tachiyomi/ui/setting/SettingsMainController.kt'
-          if os.path.exists(smc):
-              lines = open(smc, encoding='utf-8').readlines()
-              out = []
-              for i, line in enumerate(lines):
-                  out.append(line)
-                  if any(k in line for k in ['R.string.pref_category_tracking', 'R.string.browse', 'R.string.pref_category_browse', 'R.string.pref_category_sync']):
-                      indent = re.match(r'^(\s*)', line).group(1)
-                      out.append(f'{indent}isVisible = false\n')
-                      print("  HIDE-MAIN:", line.strip())
-              open(smc, 'w', encoding='utf-8').writelines(out)
-
-          # Sembunyikan header kategori kosong Ekstensi di SettingsAdvancedController.kt
-          sac = 'src/app/src/main/java/eu/kanade/tachiyomi/ui/setting/SettingsAdvancedController.kt'
-          if os.path.exists(sac):
-              txt = open(sac, encoding='utf-8').read()
-              txt = re.sub(
-                  r'(preferenceCategory\s*\{\s*titleRes\s*=\s*R\.string\.(?:label_extensions|pref_category_extensions))',
-                  r'\1\n            isVisible = false',
-                  txt
-              )
-              open(sac, 'w', encoding='utf-8').write(txt)
-
-          # Sembunyikan tab Browse / Extensions / Downloads / Tracking / Batch Add di menu XML
-          for mpath in glob.glob('src/app/src/main/res/menu/*.xml'):
-              mtxt = open(mpath, encoding='utf-8').read()
-              morig = mtxt
-              for mid in ['nav_drawer_browse', 'nav_drawer_extensions', 'nav_drawer_downloads', 'nav_drawer_tracking', 'nav_drawer_batch_add', 'nav_drawer_eh_batch_add']:
-                  def repl(m):
-                      body, slash = m.group(1), m.group(2)
-                      if 'android:visible=' in body:
-                          body = re.sub(r'android:visible="[^"]*"', 'android:visible="false"', body)
-                          return f'{body}{slash}>'
-                      return f'{body} android:visible="false" {slash}>'
-                  mtxt = re.sub(rf'(<item\b[^>]*?android:id="@\+id/{mid}"[^>]*?)(\s*/?)>', repl, mtxt)
-              if mtxt != morig:
-                  open(mpath, 'w', encoding='utf-8').write(mtxt)
-                  print("Patched menu:", os.path.basename(mpath))
-
-          # Force Bahasa Indonesia
-          in_map = {}
-          for d in ['src/app/src/main/res/values-in', 'src/app/src/main/res/values-id']:
-              for xp in glob.glob(os.path.join(d, 'strings*.xml')):
-                  try:
-                      tr = ET.parse(xp)
-                      for el in tr.getroot().findall('string'):
-                          n = el.attrib.get('name', '')
-                          if n and ''.join(el.itertext()):
-                              in_map[n] = el
-                  except Exception:
-                      pass
-          if in_map:
-              replaced = 0
-              for xp in glob.glob('src/app/src/main/res/values/strings*.xml'):
-                  try:
-                      tr = ET.parse(xp)
-                      root = tr.getroot()
-                      ch = False
-                      for el in list(root):
-                          if el.tag == 'string' and el.attrib.get('name') in in_map:
-                              if el.attrib.get('translatable') == 'false':
-                                  continue
-                              src_el = in_map[el.attrib['name']]
-                              el.text = src_el.text
-                              for child in list(el):
-                                  el.remove(child)
-                              for child in list(src_el):
-                                  el.append(child)
-                              replaced += 1
-                              ch = True
-                      if ch:
-                          tr.write(xp, encoding='utf-8', xml_declaration=True)
-                  except Exception:
-                      pass
-              print(f"Replaced {replaced} default strings into Bahasa Indonesia!")
-          PY
-
-      - uses: actions/setup-java@v4
+      - name: Setup Java 21
+        uses: actions/setup-java@v4
         with:
           distribution: temurin
           java-version: "21"
 
-      - name: Siapkan Android SDK
-        run: |
-          SDK="${ANDROID_HOME:-/usr/local/lib/android/sdk}"
-          echo "ANDROID_HOME=$SDK" >> "$GITHUB_ENV"
-          echo "ANDROID_SDK_ROOT=$SDK" >> "$GITHUB_ENV"
-          yes | "$SDK/cmdline-tools/latest/bin/sdkmanager" --licenses > /dev/null || true
+      - name: Download TachiyomiAZ v8.9.2-AZ source
+        run: git clone --depth 1 --branch v8.9.2-AZ https://github.com/az4521/TachiyomiAZ.git src
 
-      - name: Build APK v8.9.2-AZ api21 (Android 5-7, tanpa updater)
-        working-directory: src
+      - name: Write WifiTransferHelper.java & Video activities
         run: |
+          mkdir -p src/app/src/main/java/eu/kanade/tachiyomi/ui/setting
+          mkdir -p src/app/src/main/java/eu/kanade/tachiyomi/ui/video
+          cat << 'JAVA_EOF' > src/app/src/main/java/eu/kanade/tachiyomi/ui/setting/WifiTransferHelper.java
+          package eu.kanade.tachiyomi.ui.setting;
+
+          import android.app.Activity;
+          import android.app.AlertDialog;
+          import android.app.ProgressDialog;
+          import android.content.ClipData;
+          import android.content.ClipboardManager;
+          import android.content.Context;
+          import android.content.DialogInterface;
+          import android.content.SharedPreferences;
+          import android.net.wifi.WifiManager;
+          import android.os.Environment;
+          import android.os.Handler;
+          import android.os.Looper;
+          import android.os.PowerManager;
+          import android.text.InputType;
+          import android.view.View;
+          import android.widget.EditText;
+          import android.widget.LinearLayout;
+          import android.widget.TextView;
+          import android.widget.Toast;
+
+          import org.json.JSONArray;
+          import org.json.JSONObject;
+
+          import java.io.BufferedInputStream;
+          import java.io.BufferedOutputStream;
+          import java.io.BufferedReader;
+          import java.io.File;
+          import java.io.FileInputStream;
+          import java.io.FileOutputStream;
+          import java.io.InputStream;
+          import java.io.InputStreamReader;
+          import java.io.OutputStream;
+          import java.net.HttpURLConnection;
+          import java.net.Inet4Address;
+          import java.net.InetAddress;
+          import java.net.InetSocketAddress;
+          import java.net.NetworkInterface;
+          import java.net.ServerSocket;
+          import java.net.Socket;
+          import java.net.URL;
+          import java.net.URLEncoder;
+          import java.text.DecimalFormat;
+          import java.util.ArrayList;
+          import java.util.Arrays;
+          import java.util.Collections;
+          import java.util.Comparator;
+          import java.util.Enumeration;
+          import java.util.List;
+          import java.util.concurrent.ExecutorService;
+          import java.util.concurrent.Executors;
+          import java.util.concurrent.TimeUnit;
+          import java.util.concurrent.atomic.AtomicBoolean;
+          import java.util.zip.ZipEntry;
+          import java.util.zip.ZipOutputStream;
+
+          public class WifiTransferHelper {
+
+              public interface StatusListener {
+                  void onStatusChanged();
+              }
+
+              public static final String PREF_NAME = "tachi_j2pro_wifi_transfer";
+              private static final String KEY_PORT = "server_port";
+              private static final String KEY_SHARE_PATH = "share_target_path";
+              private static final String KEY_RECV_DIR = "recv_folder_path";
+              private static final String KEY_LAST_IP = "last_peer_ip";
+              private static final String KEY_IP_HISTORY = "peer_ip_history";
+
+              private static volatile boolean serverRunning = false;
+              private static ServerSocket serverSocket = null;
+              private static WifiManager.WifiLock wifiLock = null;
+              private static PowerManager.WakeLock wakeLock = null;
+              private static int activePort = 8080;
+              private static List<File> sharedFilesCache = new ArrayList<>();
+              private static File sharedRootCache = null;
+              private static final AtomicBoolean cancelDownload = new AtomicBoolean(false);
+              private static final Handler mainHandler = new Handler(Looper.getMainLooper());
+
+              public static File getDownloadsBase() {
+                  return new File(Environment.getExternalStorageDirectory(), "TachiyomiAZ/downloads");
+              }
+
+              public static File getLocalKomikDir() {
+                  return new File(Environment.getExternalStorageDirectory(), "TachiyomiAZ/local komik");
+              }
+
+              public static File getLocalVideoDir() {
+                  return new File(Environment.getExternalStorageDirectory(), "TachiyomiAZ/local video");
+              }
+
+              public static File getKomikDir() {
+                  return getLocalKomikDir();
+              }
+
+              public static File getVideoDir() {
+                  return getLocalVideoDir();
+              }
+
+              public static File getTerimaDir() {
+                  return getDownloadsBase();
+              }
+
+              public static File getTerimaSubdirForFile(String fileName) {
+                  String n = fileName == null ? "" : fileName.toLowerCase();
+                  String sub = "file";
+                  if (n.endsWith(".mp4") || n.endsWith(".mkv") || n.endsWith(".webm") || n.endsWith(".avi") || n.endsWith(".3gp") || n.endsWith(".mov") || n.endsWith(".m4v") || n.endsWith(".flv")) {
+                      sub = "video";
+                  } else if (n.endsWith(".jpg") || n.endsWith(".jpeg") || n.endsWith(".png") || n.endsWith(".webp") || n.endsWith(".gif") || n.endsWith(".bmp")) {
+                      sub = "gambar";
+                  } else if (n.endsWith(".mp3") || n.endsWith(".wav") || n.endsWith(".flac") || n.endsWith(".ogg") || n.endsWith(".m4a") || n.endsWith(".aac")) {
+                      sub = "musik";
+                  } else if (n.endsWith(".apk")) {
+                      sub = "apk";
+                  }
+                  File d = new File(getDownloadsBase(), sub);
+                  if (!d.exists()) d.mkdirs();
+                  return d;
+              }
+
+              public static void ensureAppFolders() {
+                  try {
+                      File base = getDownloadsBase();
+                      File[] dirs = new File[]{
+                          base,
+                          new File(base, "video"),
+                          new File(base, "gambar"),
+                          new File(base, "musik"),
+                          new File(base, "apk"),
+                          new File(base, "file"),
+                          getLocalKomikDir(),
+                          getLocalVideoDir()
+                      };
+                      for (File d : dirs) {
+                          if (!d.exists()) d.mkdirs();
+                      }
+                  } catch (Throwable ignored) {}
+              }
+
+              public static List<File> getStorageRoots(Context ctx) {
+                  List<File> roots = new ArrayList<>();
+                  File internal = Environment.getExternalStorageDirectory();
+                  if (internal != null && internal.exists()) roots.add(internal);
+                  try {
+                      File[] ext = ctx.getExternalFilesDirs(null);
+                      if (ext != null) {
+                          for (File f : ext) {
+                              if (f == null) continue;
+                              String p = f.getAbsolutePath();
+                              int idx = p.indexOf("/Android/data/");
+                              if (idx > 0) {
+                                  File sd = new File(p.substring(0, idx));
+                                  boolean dup = false;
+                                  for (File r : roots) {
+                                      if (r.getAbsolutePath().equals(sd.getAbsolutePath())) dup = true;
+                                  }
+                                  if (!dup && sd.exists() && sd.canRead()) roots.add(sd);
+                              }
+                          }
+                      }
+                  } catch (Throwable ignored) {}
+                  return roots;
+              }
+
+              private static SharedPreferences prefs(Context ctx) {
+                  return ctx.getSharedPreferences(PREF_NAME, Context.MODE_PRIVATE);
+              }
+
+              public static int getPort(Context ctx) {
+                  return prefs(ctx).getInt(KEY_PORT, 8080);
+              }
+
+              public static void setPort(Context ctx, int port) {
+                  if (port < 1024 || port > 65535) port = 8080;
+                  prefs(ctx).edit().putInt(KEY_PORT, port).apply();
+              }
+
+              public static String getSharePath(Context ctx) {
+                  ensureAppFolders();
+                  return prefs(ctx).getString(KEY_SHARE_PATH, getDownloadsBase().getAbsolutePath());
+              }
+
+              public static void setSharePath(Context ctx, String path) {
+                  if (path == null || path.trim().isEmpty()) return;
+                  prefs(ctx).edit().putString(KEY_SHARE_PATH, path.trim()).apply();
+              }
+
+              public static String getRecvDirPath(Context ctx) {
+                  ensureAppFolders();
+                  return prefs(ctx).getString(KEY_RECV_DIR, getTerimaDir().getAbsolutePath());
+              }
+
+              public static void setRecvDirPath(Context ctx, String path) {
+                  if (path == null || path.trim().isEmpty()) return;
+                  prefs(ctx).edit().putString(KEY_RECV_DIR, path.trim()).apply();
+              }
+
+              public static String getLastIp(Context ctx) {
+                  return prefs(ctx).getString(KEY_LAST_IP, "");
+              }
+
+              public static void saveIpToHistory(Context ctx, String ip) {
+                  if (ip == null || ip.trim().isEmpty()) return;
+                  ip = ip.trim();
+                  SharedPreferences p = prefs(ctx);
+                  String raw = p.getString(KEY_IP_HISTORY, "");
+                  List<String> list = new ArrayList<>();
+                  list.add(ip);
+                  if (!raw.isEmpty()) {
+                      for (String s : raw.split(",")) {
+                          s = s.trim();
+                          if (!s.isEmpty() && !list.contains(s) && list.size() < 6) list.add(s);
+                      }
+                  }
+                  StringBuilder sb = new StringBuilder();
+                  for (int i = 0; i < list.size(); i++) {
+                      if (i > 0) sb.append(",");
+                      sb.append(list.get(i));
+                  }
+                  p.edit().putString(KEY_LAST_IP, ip).putString(KEY_IP_HISTORY, sb.toString()).apply();
+              }
+
+              public static List<String> getIpHistory(Context ctx) {
+                  String raw = prefs(ctx).getString(KEY_IP_HISTORY, "");
+                  List<String> list = new ArrayList<>();
+                  if (!raw.isEmpty()) {
+                      for (String s : raw.split(",")) {
+                          if (!s.trim().isEmpty()) list.add(s.trim());
+                      }
+                  }
+                  return list;
+              }
+
+              public static boolean isServerRunning() {
+                  return serverRunning;
+              }
+
+              public static String getLocalIpAddress() {
+                  try {
+                      Enumeration<NetworkInterface> en = NetworkInterface.getNetworkInterfaces();
+                      if (en == null) return "127.0.0.1";
+                      while (en.hasMoreElements()) {
+                          NetworkInterface intf = en.nextElement();
+                          String name = intf.getName() != null ? intf.getName().toLowerCase() : "";
+                          if (name.contains("lo") || name.contains("dummy") || name.contains("tun")) continue;
+                          Enumeration<InetAddress> addrs = intf.getInetAddresses();
+                          while (addrs.hasMoreElements()) {
+                              InetAddress addr = addrs.nextElement();
+                              if (!addr.isLoopbackAddress() && addr instanceof Inet4Address) {
+                                  String host = addr.getHostAddress();
+                                  if (host != null && (host.startsWith("192.168.") || host.startsWith("10.") || host.startsWith("172."))) {
+                                      return host;
+                                  }
+                              }
+                          }
+                      }
+                  } catch (Throwable ignored) {}
+                  return "127.0.0.1";
+              }
+
+              public static String getServerUrl(Context ctx) {
+                  return "http://" + getLocalIpAddress() + ":" + (serverRunning ? activePort : getPort(ctx));
+              }
+
+              public static String humanSize(long bytes) {
+                  if (bytes < 1024) return bytes + " B";
+                  DecimalFormat df = new DecimalFormat("#.##");
+                  double kb = bytes / 1024.0;
+                  if (kb < 1024) return df.format(kb) + " KB";
+                  double mb = kb / 1024.0;
+                  if (mb < 1024) return df.format(mb) + " MB";
+                  return df.format(mb / 1024.0) + " GB";
+              }
+
+              private static void collectFiles(File target, List<File> out, int depth) {
+                  if (target == null || !target.exists() || depth > 5) return;
+                  if (target.isFile()) {
+                      if (target.length() >= 0) out.add(target);
+                      return;
+                  }
+                  File[] children = target.listFiles();
+                  if (children == null) return;
+                  for (File f : children) {
+                      if (f.isHidden()) continue;
+                      if (f.isDirectory()) collectFiles(f, out, depth + 1);
+                      else if (f.isFile()) out.add(f);
+                  }
+              }
+
+              private static List<File> listSharedFiles(Context ctx) {
+                  List<File> files = new ArrayList<>();
+                  File root = new File(getSharePath(ctx));
+                  sharedRootCache = root.isDirectory() ? root : root.getParentFile();
+                  collectFiles(root, files, 0);
+                  Collections.sort(files);
+                  sharedFilesCache = files;
+                  return files;
+              }
+
+              private static void acquireLocks(Context ctx) {
+                  try {
+                      WifiManager wm = (WifiManager) ctx.getApplicationContext().getSystemService(Context.WIFI_SERVICE);
+                      if (wm != null && wifiLock == null) {
+                          wifiLock = wm.createWifiLock(WifiManager.WIFI_MODE_FULL_HIGH_PERF, "TachiJ2Pro:WifiLock");
+                          wifiLock.setReferenceCounted(false);
+                          wifiLock.acquire();
+                      }
+                  } catch (Throwable ignored) {}
+                  try {
+                      PowerManager pm = (PowerManager) ctx.getApplicationContext().getSystemService(Context.POWER_SERVICE);
+                      if (pm != null && wakeLock == null) {
+                          wakeLock = pm.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "TachiJ2Pro:WifiCpu");
+                          wakeLock.setReferenceCounted(false);
+                          wakeLock.acquire(3600000L);
+                      }
+                  } catch (Throwable ignored) {}
+              }
+
+              private static void releaseLocks() {
+                  try { if (wifiLock != null && wifiLock.isHeld()) wifiLock.release(); } catch (Throwable ignored) {}
+                  wifiLock = null;
+                  try { if (wakeLock != null && wakeLock.isHeld()) wakeLock.release(); } catch (Throwable ignored) {}
+                  wakeLock = null;
+              }
+
+              public static synchronized void startServer(final Context ctx, final StatusListener listener) {
+                  if (serverRunning) {
+                      if (listener != null) listener.onStatusChanged();
+                      return;
+                  }
+                  final Context appCtx = ctx.getApplicationContext();
+                  final int port = getPort(appCtx);
+                  activePort = port;
+                  serverRunning = true;
+                  acquireLocks(appCtx);
+                  new Thread(new Runnable() {
+                      @Override public void run() {
+                          try {
+                              serverSocket = new ServerSocket();
+                              serverSocket.setReuseAddress(true);
+                              serverSocket.bind(new InetSocketAddress(port));
+                              mainHandler.post(new Runnable() {
+                                  @Override public void run() {
+                                      Toast.makeText(appCtx, "Server WiFi aktif: " + getServerUrl(appCtx), Toast.LENGTH_SHORT).show();
+                                      if (listener != null) listener.onStatusChanged();
+                                  }
+                              });
+                              while (serverRunning && serverSocket != null && !serverSocket.isClosed()) {
+                                  final Socket client = serverSocket.accept();
+                                  new Thread(new Runnable() {
+                                      @Override public void run() { handleClient(appCtx, client); }
+                                  }).start();
+                              }
+                          } catch (final Throwable e) {
+                              if (serverRunning) {
+                                  serverRunning = false;
+                                  mainHandler.post(new Runnable() {
+                                      @Override public void run() {
+                                          Toast.makeText(appCtx, "Gagal buka port " + port + ": " + e.getMessage(), Toast.LENGTH_LONG).show();
+                                          if (listener != null) listener.onStatusChanged();
+                                      }
+                                  });
+                              }
+                          } finally {
+                              stopServerInternal();
+                          }
+                      }
+                  }, "TachiWifiServer").start();
+              }
+
+              private static synchronized void stopServerInternal() {
+                  serverRunning = false;
+                  try { if (serverSocket != null) serverSocket.close(); } catch (Throwable ignored) {}
+                  serverSocket = null;
+                  releaseLocks();
+              }
+
+              public static synchronized void stopServer(Context ctx, final StatusListener listener) {
+                  stopServerInternal();
+                  Toast.makeText(ctx.getApplicationContext(), "Server WiFi dimatikan", Toast.LENGTH_SHORT).show();
+                  if (listener != null) listener.onStatusChanged();
+              }
+
+              private static String relName(File f, File root) {
+                  if (root != null) {
+                      String rp = root.getAbsolutePath();
+                      String fp = f.getAbsolutePath();
+                      if (fp.startsWith(rp + "/")) return fp.substring(rp.length() + 1);
+                  }
+                  return f.getName();
+              }
+
+              private static void handleClient(Context ctx, Socket socket) {
+                  try {
+                      socket.setSoTimeout(30000);
+                      BufferedReader reader = new BufferedReader(new InputStreamReader(socket.getInputStream(), "UTF-8"));
+                      OutputStream out = new BufferedOutputStream(socket.getOutputStream());
+                      String req = reader.readLine();
+                      if (req == null || req.isEmpty()) { socket.close(); return; }
+                      String[] parts = req.split(" ");
+                      String path = parts.length >= 2 ? parts[1] : "/";
+                      int q = path.indexOf('?');
+                      if (q >= 0) path = path.substring(0, q);
+                      String range = null;
+                      String line;
+                      while ((line = reader.readLine()) != null && !line.isEmpty()) {
+                          if (line.toLowerCase().startsWith("range:")) range = line.substring(6).trim();
+                      }
+
+                      if (path.equals("/api/list") || path.equals("/list")) {
+                          List<File> files = listSharedFiles(ctx);
+                          JSONArray arr = new JSONArray();
+                          File target = new File(getSharePath(ctx));
+                          if (target.isDirectory() && !files.isEmpty()) {
+                              JSONObject z = new JSONObject();
+                              z.put("id", -1);
+                              z.put("name", target.getName() + ".zip (1 Folder Penuh)");
+                              z.put("size", 0);
+                              z.put("url", "/download-folder");
+                              arr.put(z);
+                          }
+                          for (int i = 0; i < files.size(); i++) {
+                              File f = files.get(i);
+                              JSONObject o = new JSONObject();
+                              o.put("id", i);
+                              o.put("name", relName(f, sharedRootCache));
+                              o.put("size", f.length());
+                              o.put("url", "/download/" + i + "/" + URLEncoder.encode(f.getName(), "UTF-8").replace("+", "%20"));
+                              arr.put(o);
+                          }
+                          byte[] body = arr.toString().getBytes("UTF-8");
+                          out.write(("HTTP/1.1 200 OK\r\nContent-Type: application/json; charset=utf-8\r\nContent-Length: " + body.length + "\r\nConnection: close\r\n\r\n").getBytes("UTF-8"));
+                          out.write(body);
+                          out.flush();
+                      } else if (path.equals("/download-folder")) {
+                          File target = new File(getSharePath(ctx));
+                          List<File> files = listSharedFiles(ctx);
+                          String zipName = (target.getName().isEmpty() ? "folder" : target.getName()) + ".zip";
+                          out.write(("HTTP/1.1 200 OK\r\nContent-Type: application/zip\r\nContent-Disposition: attachment; filename=\"" + zipName.replace("\"", "") + "\"\r\nConnection: close\r\n\r\n").getBytes("UTF-8"));
+                          out.flush();
+                          ZipOutputStream zos = new ZipOutputStream(out);
+                          byte[] buf = new byte[32768];
+                          for (File f : files) {
+                              if (!f.isFile() || !f.canRead()) continue;
+                              String entryName = relName(f, sharedRootCache);
+                              zos.putNextEntry(new ZipEntry(entryName));
+                              FileInputStream fis = new FileInputStream(f);
+                              int r;
+                              while ((r = fis.read(buf)) != -1) zos.write(buf, 0, r);
+                              fis.close();
+                              zos.closeEntry();
+                          }
+                          zos.finish();
+                          out.flush();
+                      } else if (path.startsWith("/download/")) {
+                          String rest = path.substring("/download/".length());
+                          int slash = rest.indexOf('/');
+                          int idx = -1;
+                          try { idx = Integer.parseInt(slash >= 0 ? rest.substring(0, slash) : rest); } catch (Throwable ignored) {}
+                          List<File> files = sharedFilesCache.isEmpty() ? listSharedFiles(ctx) : sharedFilesCache;
+                          if (idx < 0 || idx >= files.size()) {
+                              out.write("HTTP/1.1 404 Not Found\r\nContent-Length: 9\r\nConnection: close\r\n\r\nNot found".getBytes("UTF-8"));
+                              out.flush();
+                          } else {
+                              File f = files.get(idx);
+                              long total = f.length(), start = 0, end = Math.max(0, total - 1);
+                              boolean partial = false;
+                              if (range != null && range.startsWith("bytes=") && total > 0) {
+                                  String spec = range.substring(6).trim();
+                                  int dash = spec.indexOf('-');
+                                  if (dash >= 0) {
+                                      String s1 = spec.substring(0, dash).trim();
+                                      String s2 = spec.substring(dash + 1).trim();
+                                      if (!s1.isEmpty()) start = Long.parseLong(s1);
+                                      if (!s2.isEmpty()) end = Long.parseLong(s2);
+                                      if (end >= total) end = total - 1;
+                                      if (start < total && start <= end) partial = true;
+                                  }
+                              }
+                              long len = total == 0 ? 0 : (end - start + 1);
+                              StringBuilder h = new StringBuilder();
+                              h.append(partial ? "HTTP/1.1 206 Partial Content\r\n" : "HTTP/1.1 200 OK\r\n");
+                              h.append("Content-Type: application/octet-stream\r\nAccept-Ranges: bytes\r\n");
+                              h.append("Content-Disposition: attachment; filename=\"").append(f.getName().replace("\"", "")).append("\"\r\n");
+                              if (partial) h.append("Content-Range: bytes ").append(start).append("-").append(end).append("/").append(total).append("\r\n");
+                              h.append("Content-Length: ").append(len).append("\r\nConnection: close\r\n\r\n");
+                              out.write(h.toString().getBytes("UTF-8"));
+                              out.flush();
+                              if (total > 0) {
+                                  FileInputStream fis = new FileInputStream(f);
+                                  long skipped = 0;
+                                  while (skipped < start) {
+                                      long n = fis.skip(start - skipped);
+                                      if (n <= 0) break;
+                                      skipped += n;
+                                  }
+                                  byte[] buf = new byte[32768];
+                                  long rem = len;
+                                  while (rem > 0) {
+                                      int r = fis.read(buf, 0, (int) Math.min(buf.length, rem));
+                                      if (r < 0) break;
+                                      out.write(buf, 0, r);
+                                      rem -= r;
+                                  }
+                                  fis.close();
+                              }
+                              out.flush();
+                          }
+                      } else {
+                          List<File> files = listSharedFiles(ctx);
+                          File target = new File(getSharePath(ctx));
+                          StringBuilder html = new StringBuilder();
+                          html.append("<!doctype html><html lang='id'><head><meta charset='utf-8'><meta name='viewport' content='width=device-width,initial-scale=1'>")
+                              .append("<title>TachiyomiAZ — Transfer WiFi</title><style>body{margin:0;background:#090c12;color:#e5e7eb;font-family:sans-serif;padding:20px}")
+                              .append(".card{max-width:560px;margin:0 auto;background:#111827;border:1px solid #1f2937;border-radius:12px;padding:18px}")
+                              .append("h1{margin:0 0 6px;font-size:1.15rem}p{margin:0 0 14px;color:#94a3b8;font-size:.86rem}")
+                              .append(".item{display:block;padding:10px 12px;margin-bottom:8px;background:#0f172a;border:1px solid #1e293b;border-radius:8px;color:#e5e7eb;text-decoration:none}")
+                              .append(".zip{border-color:#2563eb;background:#1e3a8a33}.nm{font-size:.9rem;font-weight:600;word-break:break-all}.mt{font-size:.75rem;color:#94a3b8;margin-top:2px}</style></head><body>")
+                              .append("<div class='card'><h1>TachiyomiAZ &mdash; Transfer WiFi</h1><p>").append(files.size()).append(" file tersedia (video, gambar, APK, dokumen, dll).</p>");
+                          if (target.isDirectory() && !files.isEmpty()) {
+                              html.append("<a class='item zip' href='/download-folder'><div class='nm'>Unduh 1 Folder Penuh (").append(target.getName()).append(".zip)</div><div class='mt'>").append(files.size()).append(" file dalam 1 ZIP</div></a>");
+                          }
+                          for (int i = 0; i < files.size(); i++) {
+                              File f = files.get(i);
+                              String url = "/download/" + i + "/" + URLEncoder.encode(f.getName(), "UTF-8").replace("+", "%20");
+                              html.append("<a class='item' href='").append(url).append("'><div class='nm'>")
+                                  .append(relName(f, sharedRootCache).replace("<", "&lt;").replace(">", "&gt;"))
+                                  .append("</div><div class='mt'>").append(humanSize(f.length())).append("</div></a>");
+                          }
+                          html.append("</div></body></html>");
+                          byte[] body = html.toString().getBytes("UTF-8");
+                          out.write(("HTTP/1.1 200 OK\r\nContent-Type: text/html; charset=utf-8\r\nContent-Length: " + body.length + "\r\nConnection: close\r\n\r\n").getBytes("UTF-8"));
+                          out.write(body);
+                          out.flush();
+                      }
+                  } catch (Throwable ignored) {
+                  } finally {
+                      try { socket.close(); } catch (Throwable ignored) {}
+                  }
+              }
+
+              public static void copyServerUrl(Context ctx) {
+                  String url = getServerUrl(ctx);
+                  try {
+                      ClipboardManager cm = (ClipboardManager) ctx.getSystemService(Context.CLIPBOARD_SERVICE);
+                      if (cm != null) {
+                          cm.setPrimaryClip(ClipData.newPlainText("Transfer WiFi", url));
+                          Toast.makeText(ctx, "Disalin: " + url, Toast.LENGTH_SHORT).show();
+                      }
+                  } catch (Throwable e) {
+                      Toast.makeText(ctx, url, Toast.LENGTH_SHORT).show();
+                  }
+              }
+
+              public static void showPortDialog(final Activity act, final StatusListener listener) {
+                  final EditText input = new EditText(act);
+                  input.setInputType(InputType.TYPE_CLASS_NUMBER);
+                  input.setText(String.valueOf(getPort(act)));
+                  new AlertDialog.Builder(act)
+                          .setTitle("Port Server WiFi")
+                          .setMessage("Default: 8080 (kompatibel dengan Yume)")
+                          .setView(input)
+                          .setPositiveButton("Simpan", new DialogInterface.OnClickListener() {
+                              @Override public void onClick(DialogInterface d, int w) {
+                                  try {
+                                      setPort(act, Integer.parseInt(input.getText().toString().trim()));
+                                      if (serverRunning) { stopServerInternal(); startServer(act, listener); }
+                                      else if (listener != null) listener.onStatusChanged();
+                                  } catch (Throwable ignored) {
+                                      Toast.makeText(act, "Port tidak valid", Toast.LENGTH_SHORT).show();
+                                  }
+                              }
+                          })
+                          .setNegativeButton("Batal", null).show();
+              }
+
+              public static void showQuickSharePicker(final Activity act, final StatusListener listener) {
+                  ensureAppFolders();
+                  final List<String> labels = new ArrayList<>();
+                  final List<String> paths = new ArrayList<>();
+                  labels.add("Local Komik (TachiyomiAZ/local komik)");
+                  paths.add(getLocalKomikDir().getAbsolutePath());
+                  labels.add("Local Video (TachiyomiAZ/local video)");
+                  paths.add(getLocalVideoDir().getAbsolutePath());
+                  labels.add("Downloads / Terima (terpilah otomatis)");
+                  paths.add(getDownloadsBase().getAbsolutePath());
+                  List<File> roots = getStorageRoots(act);
+                  for (int i = 0; i < roots.size(); i++) {
+                      String nm = i == 0 ? "Jelajahi Internal Storage..." : "Jelajahi SD Card (" + roots.get(i).getName() + ")...";
+                      labels.add(nm);
+                      paths.add("BROWSE:" + roots.get(i).getAbsolutePath());
+                  }
+                  new AlertDialog.Builder(act)
+                          .setTitle("Pilih File / 1 Folder untuk Dikirim")
+                          .setItems(labels.toArray(new String[0]), new DialogInterface.OnClickListener() {
+                              @Override public void onClick(DialogInterface d, int w) {
+                                  String p = paths.get(w);
+                                  if (p.startsWith("BROWSE:")) {
+                                      browseStorage(act, new File(p.substring(7)), listener);
+                                  } else {
+                                      setSharePath(act, p);
+                                      Toast.makeText(act, "Berbagi: " + p, Toast.LENGTH_SHORT).show();
+                                      if (listener != null) listener.onStatusChanged();
+                                  }
+                              }
+                          })
+                          .setNegativeButton("Tutup", null).show();
+              }
+
+              public static void browseStorage(final Activity act, final File dir, final StatusListener listener) {
+                  File[] raw = dir.listFiles();
+                  List<File> list = new ArrayList<>();
+                  if (raw != null) {
+                      for (File f : raw) {
+                          if (!f.isHidden()) list.add(f);
+                      }
+                  }
+                  Collections.sort(list, new Comparator<File>() {
+                      @Override public int compare(File a, File b) {
+                          if (a.isDirectory() && !b.isDirectory()) return -1;
+                          if (!a.isDirectory() && b.isDirectory()) return 1;
+                          return a.getName().compareToIgnoreCase(b.getName());
+                      }
+                  });
+                  final List<String> labels = new ArrayList<>();
+                  final List<File> targets = new ArrayList<>();
+                  labels.add("[KIRIM 1 FOLDER INI] " + dir.getName());
+                  targets.add(null);
+                  if (dir.getParentFile() != null && dir.getParentFile().canRead()) {
+                      labels.add(".. (Kembali)");
+                      targets.add(dir.getParentFile());
+                  }
+                  for (File f : list) {
+                      labels.add((f.isDirectory() ? "[Folder] " : "[File] ") + f.getName() + (f.isFile() ? " (" + humanSize(f.length()) + ")" : ""));
+                      targets.add(f);
+                  }
+                  new AlertDialog.Builder(act)
+                          .setTitle(dir.getAbsolutePath())
+                          .setItems(labels.toArray(new String[0]), new DialogInterface.OnClickListener() {
+                              @Override public void onClick(DialogInterface d, int w) {
+                                  File t = targets.get(w);
+                                  if (t == null) {
+                                      setSharePath(act, dir.getAbsolutePath());
+                                      Toast.makeText(act, "Berbagi folder: " + dir.getName(), Toast.LENGTH_SHORT).show();
+                                      if (listener != null) listener.onStatusChanged();
+                                  } else if (t.isDirectory()) {
+                                      browseStorage(act, t, listener);
+                                  } else {
+                                      setSharePath(act, t.getAbsolutePath());
+                                      Toast.makeText(act, "Berbagi file: " + t.getName(), Toast.LENGTH_SHORT).show();
+                                      if (listener != null) listener.onStatusChanged();
+                                  }
+                              }
+                          })
+                          .setNegativeButton("Tutup", null).show();
+              }
+
+              public static void showRecvFolderDialog(final Activity act, final StatusListener listener) {
+                  final EditText input = new EditText(act);
+                  input.setText(getRecvDirPath(act));
+                  input.setSingleLine(true);
+                  new AlertDialog.Builder(act)
+                          .setTitle("Folder Tujuan Terima")
+                          .setMessage("Default: TachiyomiAZ/downloads (otomatis dipilah ke video, gambar, musik, apk, file)")
+                          .setView(input)
+                          .setPositiveButton("Simpan", new DialogInterface.OnClickListener() {
+                              @Override public void onClick(DialogInterface d, int w) {
+                                  setRecvDirPath(act, input.getText().toString());
+                                  if (listener != null) listener.onStatusChanged();
+                              }
+                          })
+                          .setNegativeButton("Batal", null).show();
+              }
+
+              public static void showManualIpDialog(final Activity act) {
+                  LinearLayout layout = new LinearLayout(act);
+                  layout.setOrientation(LinearLayout.VERTICAL);
+                  int pad = (int) (16 * act.getResources().getDisplayMetrics().density);
+                  layout.setPadding(pad, pad / 2, pad, 0);
+                  final EditText input = new EditText(act);
+                  input.setHint("Contoh: 192.168.1.5");
+                  input.setText(getLastIp(act));
+                  input.setSingleLine(true);
+                  layout.addView(input);
+                  List<String> hist = getIpHistory(act);
+                  if (!hist.isEmpty()) {
+                      TextView tv = new TextView(act);
+                      tv.setText("Riwayat IP:");
+                      tv.setPadding(0, pad / 2, 0, pad / 4);
+                      layout.addView(tv);
+                      for (final String h : hist) {
+                          TextView chip = new TextView(act);
+                          chip.setText("• " + h);
+                          chip.setPadding(0, 6, 0, 6);
+                          chip.setOnClickListener(new View.OnClickListener() {
+                              @Override public void onClick(View v) { input.setText(h); }
+                          });
+                          layout.addView(chip);
+                      }
+                  }
+                  new AlertDialog.Builder(act)
+                          .setTitle("Masukkan IP HP Pengirim")
+                          .setMessage("Buka mode Kirim di Yume / TachiyomiAZ lain (port default 8080).")
+                          .setView(layout)
+                          .setPositiveButton("Hubungkan", new DialogInterface.OnClickListener() {
+                              @Override public void onClick(DialogInterface d, int w) {
+                                  String ip = input.getText().toString().trim().replace("http://", "").replace("https://", "");
+                                  if (ip.isEmpty()) return;
+                                  if (ip.endsWith("/")) ip = ip.substring(0, ip.length() - 1);
+                                  if (!ip.contains(":")) ip = ip + ":" + getPort(act);
+                                  saveIpToHistory(act, ip);
+                                  fetchPeerFiles(act, ip);
+                              }
+                          })
+                          .setNegativeButton("Batal", null).show();
+              }
+
+              public static void scanPeers(final Activity act) {
+                  final String myIp = getLocalIpAddress();
+                  if (myIp.equals("127.0.0.1")) {
+                      Toast.makeText(act, "Sambungkan ke WiFi / Hotspot dulu", Toast.LENGTH_SHORT).show();
+                      return;
+                  }
+                  final int port = getPort(act);
+                  int dot = myIp.lastIndexOf('.');
+                  final String prefix = dot > 0 ? myIp.substring(0, dot + 1) : "192.168.1.";
+                  final ProgressDialog pd = ProgressDialog.show(act, "Memindai WiFi...", "Mencari perangkat di port " + port, true, false);
+                  new Thread(new Runnable() {
+                      @Override public void run() {
+                          final List<String> found = Collections.synchronizedList(new ArrayList<String>());
+                          ExecutorService pool = Executors.newFixedThreadPool(24);
+                          for (int i = 1; i <= 254; i++) {
+                              final String c = prefix + i;
+                              if (c.equals(myIp)) continue;
+                              pool.execute(new Runnable() {
+                                  @Override public void run() {
+                                      Socket s = null;
+                                      try {
+                                          s = new Socket();
+                                          s.connect(new InetSocketAddress(c, port), 180);
+                                          found.add(c + ":" + port);
+                                      } catch (Throwable ignored) {
+                                      } finally {
+                                          try { if (s != null) s.close(); } catch (Throwable ignored) {}
+                                      }
+                                  }
+                              });
+                          }
+                          pool.shutdown();
+                          try { pool.awaitTermination(8, TimeUnit.SECONDS); } catch (Throwable ignored) {}
+                          mainHandler.post(new Runnable() {
+                              @Override public void run() {
+                                  try { pd.dismiss(); } catch (Throwable ignored) {}
+                                  if (found.isEmpty()) Toast.makeText(act, "Tidak ditemukan perangkat. Coba IP manual.", Toast.LENGTH_LONG).show();
+                                  else {
+                                      final String[] arr = found.toArray(new String[0]);
+                                      new AlertDialog.Builder(act)
+                                              .setTitle("Perangkat Ditemukan")
+                                              .setItems(arr, new DialogInterface.OnClickListener() {
+                                                  @Override public void onClick(DialogInterface d, int w) {
+                                                      saveIpToHistory(act, arr[w]);
+                                                      fetchPeerFiles(act, arr[w]);
+                                                  }
+                                              })
+                                              .setNegativeButton("Tutup", null).show();
+                                  }
+                              }
+                          });
+                      }
+                  }).start();
+              }
+
+              private static void fetchPeerFiles(final Activity act, final String hostPort) {
+                  final ProgressDialog pd = ProgressDialog.show(act, "Menghubungkan...", "Membaca daftar dari " + hostPort, true, false);
+                  new Thread(new Runnable() {
+                      @Override public void run() {
+                          final List<String> names = new ArrayList<>(), urls = new ArrayList<>(), labels = new ArrayList<>();
+                          String err = null;
+                          try {
+                              HttpURLConnection conn = (HttpURLConnection) new URL("http://" + hostPort + "/api/list").openConnection();
+                              conn.setConnectTimeout(4000);
+                              conn.setReadTimeout(8000);
+                              if (conn.getResponseCode() == 200) {
+                                  BufferedReader br = new BufferedReader(new InputStreamReader(conn.getInputStream(), "UTF-8"));
+                                  StringBuilder sb = new StringBuilder();
+                                  String l;
+                                  while ((l = br.readLine()) != null) sb.append(l);
+                                  br.close();
+                                  JSONArray arr = new JSONArray(sb.toString());
+                                  for (int i = 0; i < arr.length(); i++) {
+                                      JSONObject o = arr.getJSONObject(i);
+                                      String n = o.optString("name", "file_" + i);
+                                      long sz = o.optLong("size", 0);
+                                      String u = o.optString("url", "/download/" + i);
+                                      if (!u.startsWith("http")) u = "http://" + hostPort + (u.startsWith("/") ? u : "/" + u);
+                                      names.add(n);
+                                      urls.add(u);
+                                      labels.add(n + (sz > 0 ? " (" + humanSize(sz) + ")" : ""));
+                                  }
+                              } else err = "HTTP " + conn.getResponseCode();
+                              conn.disconnect();
+                          } catch (Throwable e) { err = e.getMessage(); }
+                          final String finalErr = err;
+                          mainHandler.post(new Runnable() {
+                              @Override public void run() {
+                                  try { pd.dismiss(); } catch (Throwable ignored) {}
+                                  if (finalErr != null) Toast.makeText(act, "Gagal: " + finalErr, Toast.LENGTH_LONG).show();
+                                  else if (names.isEmpty()) Toast.makeText(act, "Folder pengirim kosong", Toast.LENGTH_SHORT).show();
+                                  else new AlertDialog.Builder(act)
+                                          .setTitle("Pilih File (" + names.size() + ")")
+                                          .setItems(labels.toArray(new String[0]), new DialogInterface.OnClickListener() {
+                                              @Override public void onClick(DialogInterface d, int w) {
+                                                  downloadFile(act, urls.get(w), names.get(w).replace(" (1 Folder Penuh)", "").replace("/", "_"));
+                                              }
+                                          })
+                                          .setNegativeButton("Tutup", null).show();
+                              }
+                          });
+                      }
+                  }).start();
+              }
+
+              private static void downloadFile(final Activity act, final String fileUrl, final String fileName) {
+                  cancelDownload.set(false);
+                  final ProgressDialog pd = new ProgressDialog(act);
+                  pd.setTitle("Mengunduh...");
+                  pd.setMessage(fileName);
+                  pd.setProgressStyle(ProgressDialog.STYLE_HORIZONTAL);
+                  pd.setMax(100);
+                  pd.setCancelable(false);
+                  pd.setButton(DialogInterface.BUTTON_NEGATIVE, "Batal", new DialogInterface.OnClickListener() {
+                      @Override public void onClick(DialogInterface d, int w) { cancelDownload.set(true); }
+                  });
+                  pd.show();
+                  new Thread(new Runnable() {
+                      @Override public void run() {
+                          String recvBase = getRecvDirPath(act);
+                          File outDir;
+                          if (recvBase.equals(getDownloadsBase().getAbsolutePath())) {
+                              outDir = getTerimaSubdirForFile(fileName);
+                          } else {
+                              outDir = new File(recvBase);
+                          }
+                          if (!outDir.exists()) outDir.mkdirs();
+                          final File outFile = new File(outDir, fileName);
+                          String err = null;
+                          boolean cancelled = false;
+                          try {
+                              HttpURLConnection conn = (HttpURLConnection) new URL(fileUrl).openConnection();
+                              conn.setConnectTimeout(6000);
+                              conn.setReadTimeout(15000);
+                              long total = conn.getContentLength();
+                              InputStream in = new BufferedInputStream(conn.getInputStream());
+                              FileOutputStream fos = new FileOutputStream(outFile);
+                              byte[] buf = new byte[32768];
+                              long done = 0;
+                              int n, lastPct = -1;
+                              while ((n = in.read(buf)) != -1) {
+                                  if (cancelDownload.get()) { cancelled = true; break; }
+                                  fos.write(buf, 0, n);
+                                  done += n;
+                                  if (total > 0) {
+                                      final int pct = (int) ((done * 100L) / total);
+                                      if (pct != lastPct) {
+                                          lastPct = pct;
+                                          mainHandler.post(new Runnable() { @Override public void run() { pd.setProgress(pct); } });
+                                      }
+                                  }
+                              }
+                              fos.flush(); fos.close(); in.close(); conn.disconnect();
+                              if (cancelled && outFile.exists()) outFile.delete();
+                          } catch (Throwable e) {
+                              err = e.getMessage();
+                              if (outFile.exists()) outFile.delete();
+                          }
+                          final String finalErr = err;
+                          final boolean wasCancelled = cancelled;
+                          mainHandler.post(new Runnable() {
+                              @Override public void run() {
+                                  try { pd.dismiss(); } catch (Throwable ignored) {}
+                                  if (wasCancelled) Toast.makeText(act, "Unduhan dibatalkan", Toast.LENGTH_SHORT).show();
+                                  else if (finalErr != null) Toast.makeText(act, "Gagal: " + finalErr, Toast.LENGTH_LONG).show();
+                                  else Toast.makeText(act, "Selesai: " + outFile.getAbsolutePath(), Toast.LENGTH_LONG).show();
+                              }
+                          });
+                      }
+                  }).start();
+              }
+          }
+          JAVA_EOF
+          cat << 'VID_EOF' > src/app/src/main/java/eu/kanade/tachiyomi/ui/video/VideoLibraryActivity.java
+          package eu.kanade.tachiyomi.ui.video;
+
+          import android.app.Activity;
+          import android.app.AlertDialog;
+          import android.content.Context;
+          import android.content.DialogInterface;
+          import android.content.Intent;
+          import android.content.SharedPreferences;
+          import android.graphics.Color;
+          import android.graphics.Typeface;
+          import android.os.Bundle;
+          import android.view.Gravity;
+          import android.view.View;
+          import android.view.ViewGroup;
+          import android.widget.AdapterView;
+          import android.widget.ArrayAdapter;
+          import android.widget.Button;
+          import android.widget.LinearLayout;
+          import android.widget.ListView;
+          import android.widget.TextView;
+          import android.widget.Toast;
+
+          import java.io.File;
+          import java.util.ArrayList;
+          import java.util.Arrays;
+          import java.util.Collections;
+          import java.util.List;
+
+          import eu.kanade.tachiyomi.ui.setting.WifiTransferHelper;
+
+          public class VideoLibraryActivity extends Activity {
+
+              public static final String PREF = "tachi_j2pro_video_prefs";
+              public static final String KEY_EXTRA_DIR = "video_extra_dir";
+              public static final String KEY_SPEED = "video_default_speed";
+              public static final String KEY_ORIENT = "video_default_orient";
+              public static final String KEY_REMEMBER_POS = "video_remember_pos";
+              public static final String KEY_AUTO_NEXT = "video_auto_next";
+              public static final String KEY_SHOW_HUD = "video_show_hud";
+              public static final String KEY_GESTURES = "video_gestures";
+
+              private static final List<String> VIDEO_EXT = Arrays.asList(".mp4", ".mkv", ".webm", ".avi", ".3gp", ".mov", ".m4v");
+              private final List<File> videoFiles = new ArrayList<>();
+              private final List<String> videoLabels = new ArrayList<>();
+              private ArrayAdapter<String> adapter;
+              private TextView emptyView;
+
+              @Override
+              protected void onCreate(Bundle savedInstanceState) {
+                  super.onCreate(savedInstanceState);
+                  WifiTransferHelper.ensureAppFolders();
+
+                  LinearLayout root = new LinearLayout(this);
+                  root.setOrientation(LinearLayout.VERTICAL);
+                  root.setBackgroundColor(Color.parseColor("#FFFFFF"));
+
+                  LinearLayout bar = new LinearLayout(this);
+                  bar.setOrientation(LinearLayout.HORIZONTAL);
+                  bar.setBackgroundColor(Color.parseColor("#2196F3"));
+                  bar.setPadding(24, 28, 16, 28);
+                  bar.setGravity(Gravity.CENTER_VERTICAL);
+
+                  TextView title = new TextView(this);
+                  title.setText("Video Lokal");
+                  title.setTextColor(Color.WHITE);
+                  title.setTextSize(19);
+                  title.setTypeface(null, Typeface.BOLD);
+                  LinearLayout.LayoutParams tlp = new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f);
+                  bar.addView(title, tlp);
+
+                  Button btnScan = new Button(this);
+                  btnScan.setText("Scan");
+                  btnScan.setOnClickListener(new View.OnClickListener() {
+                      @Override public void onClick(View v) { scanVideos(); }
+                  });
+                  bar.addView(btnScan);
+
+                  Button btnCfg = new Button(this);
+                  btnCfg.setText("Setelan");
+                  btnCfg.setOnClickListener(new View.OnClickListener() {
+                      @Override public void onClick(View v) { showVideoSettings(); }
+                  });
+                  bar.addView(btnCfg);
+                  root.addView(bar);
+
+                  emptyView = new TextView(this);
+                  emptyView.setText("Belum ada video di:\n" + WifiTransferHelper.getVideoDir().getAbsolutePath());
+                  emptyView.setPadding(32, 48, 32, 32);
+                  emptyView.setGravity(Gravity.CENTER);
+                  emptyView.setTextColor(Color.parseColor("#666666"));
+                  root.addView(emptyView);
+
+                  ListView lv = new ListView(this);
+                  adapter = new ArrayAdapter<>(this, android.R.layout.simple_list_item_1, videoLabels);
+                  lv.setAdapter(adapter);
+                  lv.setOnItemClickListener(new AdapterView.OnItemClickListener() {
+                      @Override public void onItemClick(AdapterView<?> parent, View view, int position, long id) {
+                          if (position >= 0 && position < videoFiles.size()) {
+                              ArrayList<String> allPaths = new ArrayList<>();
+                              for (File f : videoFiles) allPaths.add(f.getAbsolutePath());
+                              Intent it = new Intent(VideoLibraryActivity.this, VideoPlayerActivity.class);
+                              it.putStringArrayListExtra("playlist", allPaths);
+                              it.putExtra("index", position);
+                              startActivity(it);
+                          }
+                      }
+                  });
+                  root.addView(lv, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f));
+
+                  // Bottom 2-tab bar matching main screen
+                  LinearLayout bottom = new LinearLayout(this);
+                  bottom.setOrientation(LinearLayout.HORIZONTAL);
+                  bottom.setBackgroundColor(Color.parseColor("#F5F5F5"));
+                  bottom.setPadding(0, 8, 0, 8);
+
+                  Button tabKomik = new Button(this);
+                  tabKomik.setText("Komik");
+                  tabKomik.setBackgroundColor(Color.TRANSPARENT);
+                  tabKomik.setTextColor(Color.parseColor("#555555"));
+                  tabKomik.setOnClickListener(new View.OnClickListener() {
+                      @Override public void onClick(View v) { finish(); }
+                  });
+                  bottom.addView(tabKomik, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+
+                  Button tabVideo = new Button(this);
+                  tabVideo.setText("Video");
+                  tabVideo.setBackgroundColor(Color.TRANSPARENT);
+                  tabVideo.setTextColor(Color.parseColor("#2196F3"));
+                  tabVideo.setTypeface(null, Typeface.BOLD);
+                  bottom.addView(tabVideo, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+
+                  root.addView(bottom);
+                  setContentView(root);
+                  scanVideos();
+              }
+
+              private void collect(File dir, List<File> out, int depth) {
+                  if (dir == null || !dir.exists() || !dir.isDirectory() || depth > 4) return;
+                  File[] ch = dir.listFiles();
+                  if (ch == null) return;
+                  for (File f : ch) {
+                      if (f.isHidden()) continue;
+                      if (f.isDirectory()) collect(f, out, depth + 1);
+                      else {
+                          String n = f.getName().toLowerCase();
+                          for (String ext : VIDEO_EXT) {
+                              if (n.endsWith(ext)) { out.add(f); break; }
+                          }
+                      }
+                  }
+              }
+
+              private void scanVideos() {
+                  videoFiles.clear();
+                  videoLabels.clear();
+                  collect(WifiTransferHelper.getLocalVideoDir(), videoFiles, 0);
+                  SharedPreferences sp = getSharedPreferences(PREF, Context.MODE_PRIVATE);
+                  String extra = sp.getString(KEY_EXTRA_DIR, "");
+                  if (!extra.isEmpty()) collect(new File(extra), videoFiles, 0);
+                  Collections.sort(videoFiles);
+                  for (File f : videoFiles) {
+                      videoLabels.add(f.getName() + "  (" + WifiTransferHelper.humanSize(f.length()) + ")");
+                  }
+                  emptyView.setVisibility(videoFiles.isEmpty() ? View.VISIBLE : View.GONE);
+                  adapter.notifyDataSetChanged();
+              }
+
+              private void showVideoSettings() {
+                  final SharedPreferences sp = getSharedPreferences(PREF, Context.MODE_PRIVATE);
+                  final float curSpeed = sp.getFloat(KEY_SPEED, 1.0f);
+                  final int curOrient = sp.getInt(KEY_ORIENT, 0);
+                  final boolean remPos = sp.getBoolean(KEY_REMEMBER_POS, true);
+                  final boolean autoNext = sp.getBoolean(KEY_AUTO_NEXT, true);
+                  final boolean showHud = sp.getBoolean(KEY_SHOW_HUD, true);
+                  final boolean gestures = sp.getBoolean(KEY_GESTURES, true);
+
+                  String[] orientLbl = new String[]{"Otomatis", "Landscape", "Portrait"};
+                  final String[] items = new String[]{
+                          "Kecepatan Default: " + curSpeed + "x",
+                          "Orientasi Default: " + orientLbl[Math.max(0, Math.min(2, curOrient))],
+                          "Ingat Posisi Terakhir: " + (remPos ? "Aktif" : "Mati"),
+                          "Auto-Lanjut Episode: " + (autoNext ? "Aktif" : "Mati"),
+                          "HUD Jam & Baterai: " + (showHud ? "Aktif" : "Mati"),
+                          "Gesture Volume & Kecerahan: " + (gestures ? "Aktif" : "Mati"),
+                          "Pilih Folder Tambahan (Internal/SD Card)"
+                  };
+                  new AlertDialog.Builder(this)
+                          .setTitle("Pengaturan Video (Yume)")
+                          .setItems(items, new DialogInterface.OnClickListener() {
+                              @Override public void onClick(DialogInterface d, int w) {
+                                  if (w == 0) {
+                                      final String[] spds = new String[]{"0.75x", "1.0x", "1.25x", "1.5x", "2.0x"};
+                                      final float[] vals = new float[]{0.75f, 1.0f, 1.25f, 1.5f, 2.0f};
+                                      new AlertDialog.Builder(VideoLibraryActivity.this)
+                                              .setTitle("Kecepatan Default")
+                                              .setItems(spds, new DialogInterface.OnClickListener() {
+                                                  @Override public void onClick(DialogInterface d2, int i) {
+                                                      sp.edit().putFloat(KEY_SPEED, vals[i]).apply();
+                                                  }
+                                              }).show();
+                                  } else if (w == 1) {
+                                      new AlertDialog.Builder(VideoLibraryActivity.this)
+                                              .setTitle("Orientasi Default")
+                                              .setItems(new String[]{"Otomatis", "Landscape", "Portrait"}, new DialogInterface.OnClickListener() {
+                                                  @Override public void onClick(DialogInterface d2, int i) {
+                                                      sp.edit().putInt(KEY_ORIENT, i).apply();
+                                                  }
+                                              }).show();
+                                  } else if (w == 2) {
+                                      sp.edit().putBoolean(KEY_REMEMBER_POS, !remPos).apply();
+                                  } else if (w == 3) {
+                                      sp.edit().putBoolean(KEY_AUTO_NEXT, !autoNext).apply();
+                                  } else if (w == 4) {
+                                      sp.edit().putBoolean(KEY_SHOW_HUD, !showHud).apply();
+                                  } else if (w == 5) {
+                                      sp.edit().putBoolean(KEY_GESTURES, !gestures).apply();
+                                  } else if (w == 6) {
+                                      List<File> roots = WifiTransferHelper.getStorageRoots(VideoLibraryActivity.this);
+                                      if (!roots.isEmpty()) {
+                                          WifiTransferHelper.browseStorage(VideoLibraryActivity.this, roots.get(0), new WifiTransferHelper.StatusListener() {
+                                              @Override public void onStatusChanged() {
+                                                  sp.edit().putString(KEY_EXTRA_DIR, WifiTransferHelper.getSharePath(VideoLibraryActivity.this)).apply();
+                                                  scanVideos();
+                                              }
+                                          });
+                                      }
+                                  }
+                                  if (w >= 2 && w <= 5) Toast.makeText(VideoLibraryActivity.this, "Pengaturan disimpan", Toast.LENGTH_SHORT).show();
+                              }
+                          })
+                          .setNegativeButton("Tutup", null).show();
+              }
+          }
+          VID_EOF
+          cat << 'PLY_EOF' > src/app/src/main/java/eu/kanade/tachiyomi/ui/video/VideoPlayerActivity.java
+          package eu.kanade.tachiyomi.ui.video;
+
+          import android.app.Activity;
+          import android.app.AlertDialog;
+          import android.content.Context;
+          import android.content.DialogInterface;
+          import android.content.Intent;
+          import android.content.IntentFilter;
+          import android.content.SharedPreferences;
+          import android.content.pm.ActivityInfo;
+          import android.graphics.Color;
+          import android.media.AudioManager;
+          import android.media.MediaPlayer;
+          import android.net.Uri;
+          import android.os.BatteryManager;
+          import android.os.Build;
+          import android.os.Bundle;
+          import android.os.Handler;
+          import android.os.Looper;
+          import android.view.Gravity;
+          import android.view.MotionEvent;
+          import android.view.View;
+          import android.view.ViewGroup;
+          import android.view.WindowManager;
+          import android.widget.Button;
+          import android.widget.FrameLayout;
+          import android.widget.LinearLayout;
+          import android.widget.MediaController;
+          import android.widget.TextView;
+          import android.widget.Toast;
+          import android.widget.VideoView;
+
+          import java.io.File;
+          import java.text.SimpleDateFormat;
+          import java.util.ArrayList;
+          import java.util.Date;
+          import java.util.Locale;
+
+          public class VideoPlayerActivity extends Activity {
+
+              private VideoView videoView;
+              private TextView hudText;
+              private ArrayList<String> playlist;
+              private int currentIndex = 0;
+              private boolean locked = false;
+              private float startX = 0f, startY = 0f;
+              private MediaPlayer activeMp = null;
+              private final Handler handler = new Handler(Looper.getMainLooper());
+              private SharedPreferences sp;
+
+              private final Runnable hudTick = new Runnable() {
+                  @Override public void run() {
+                      if (hudText != null && sp.getBoolean(VideoLibraryActivity.KEY_SHOW_HUD, true)) {
+                          String clock = new SimpleDateFormat("HH:mm", Locale.getDefault()).format(new Date());
+                          int bat = getBatteryPct();
+                          hudText.setText(clock + "  |  " + bat + "%");
+                      }
+                      savePos();
+                      handler.postDelayed(this, 5000);
+                  }
+              };
+
+              private int getBatteryPct() {
+                  try {
+                      Intent b = registerReceiver(null, new IntentFilter(Intent.ACTION_BATTERY_CHANGED));
+                      if (b != null) {
+                          int lv = b.getIntExtra(BatteryManager.EXTRA_LEVEL, -1);
+                          int sc = b.getIntExtra(BatteryManager.EXTRA_SCALE, -1);
+                          if (lv >= 0 && sc > 0) return (lv * 100) / sc;
+                      }
+                  } catch (Throwable ignored) {}
+                  return 0;
+              }
+
+              private void savePos() {
+                  try {
+                      if (sp.getBoolean(VideoLibraryActivity.KEY_REMEMBER_POS, true) && videoView != null && playlist != null && currentIndex < playlist.size()) {
+                          int pos = videoView.getCurrentPosition();
+                          if (pos > 2000) sp.edit().putInt("pos_" + playlist.get(currentIndex), pos).apply();
+                      }
+                  } catch (Throwable ignored) {}
+              }
+
+              @Override
+              protected void onCreate(Bundle savedInstanceState) {
+                  super.onCreate(savedInstanceState);
+                  getWindow().addFlags(WindowManager.LayoutParams.FLAG_FULLSCREEN | WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
+                  sp = getSharedPreferences(VideoLibraryActivity.PREF, Context.MODE_PRIVATE);
+
+                  int orient = sp.getInt(VideoLibraryActivity.KEY_ORIENT, 0);
+                  if (orient == 1) setRequestedOrientation(ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE);
+                  else if (orient == 2) setRequestedOrientation(ActivityInfo.SCREEN_ORIENTATION_PORTRAIT);
+
+                  playlist = getIntent().getStringArrayListExtra("playlist");
+                  currentIndex = getIntent().getIntExtra("index", 0);
+                  if (playlist == null || playlist.isEmpty()) { finish(); return; }
+
+                  FrameLayout frame = new FrameLayout(this);
+                  frame.setBackgroundColor(Color.BLACK);
+
+                  videoView = new VideoView(this);
+                  FrameLayout.LayoutParams vlp = new FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT, Gravity.CENTER);
+                  frame.addView(videoView, vlp);
+
+                  final MediaController mc = new MediaController(this);
+                  mc.setAnchorView(videoView);
+                  videoView.setMediaController(mc);
+
+                  LinearLayout topBar = new LinearLayout(this);
+                  topBar.setOrientation(LinearLayout.HORIZONTAL);
+                  topBar.setBackgroundColor(Color.parseColor("#88000000"));
+                  topBar.setPadding(12, 8, 12, 8);
+                  topBar.setGravity(Gravity.CENTER_VERTICAL);
+
+                  Button btnBack = new Button(this);
+                  btnBack.setText("←");
+                  btnBack.setOnClickListener(new View.OnClickListener() { @Override public void onClick(View v) { if (!locked) finish(); } });
+                  topBar.addView(btnBack);
+
+                  Button btnBack10 = new Button(this);
+                  btnBack10.setText("-10s");
+                  btnBack10.setOnClickListener(new View.OnClickListener() {
+                      @Override public void onClick(View v) { if (!locked) videoView.seekTo(Math.max(0, videoView.getCurrentPosition() - 10000)); }
+                  });
+                  topBar.addView(btnBack10);
+
+                  Button btnFwd10 = new Button(this);
+                  btnFwd10.setText("+10s");
+                  btnFwd10.setOnClickListener(new View.OnClickListener() {
+                      @Override public void onClick(View v) { if (!locked) videoView.seekTo(videoView.getCurrentPosition() + 10000); }
+                  });
+                  topBar.addView(btnFwd10);
+
+                  Button btnRot = new Button(this);
+                  btnRot.setText("Rot");
+                  btnRot.setOnClickListener(new View.OnClickListener() {
+                      @Override public void onClick(View v) {
+                          if (locked) return;
+                          int cur = getResources().getConfiguration().orientation;
+                          setRequestedOrientation(cur == 1 ? ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE : ActivityInfo.SCREEN_ORIENTATION_PORTRAIT);
+                      }
+                  });
+                  topBar.addView(btnRot);
+
+                  Button btnSpd = new Button(this);
+                  btnSpd.setText("Spd");
+                  btnSpd.setOnClickListener(new View.OnClickListener() {
+                      @Override public void onClick(View v) {
+                          if (locked || Build.VERSION.SDK_INT < 23 || activeMp == null) return;
+                          final float[] vals = new float[]{0.75f, 1.0f, 1.25f, 1.5f, 2.0f};
+                          new AlertDialog.Builder(VideoPlayerActivity.this)
+                                  .setTitle("Kecepatan Putar")
+                                  .setItems(new String[]{"0.75x", "1.0x", "1.25x", "1.5x", "2.0x"}, new DialogInterface.OnClickListener() {
+                                      @Override public void onClick(DialogInterface d, int i) {
+                                          try {
+                                              activeMp.setPlaybackParams(activeMp.getPlaybackParams().setSpeed(vals[i]));
+                                              Toast.makeText(VideoPlayerActivity.this, vals[i] + "x", Toast.LENGTH_SHORT).show();
+                                          } catch (Throwable ignored) {}
+                                      }
+                                  }).show();
+                      }
+                  });
+                  topBar.addView(btnSpd);
+
+                  final Button btnLock = new Button(this);
+                  btnLock.setText("Lock");
+                  btnLock.setOnClickListener(new View.OnClickListener() {
+                      @Override public void onClick(View v) {
+                          locked = !locked;
+                          btnLock.setText(locked ? "Unlock" : "Lock");
+                          Toast.makeText(VideoPlayerActivity.this, locked ? "Layar terkunci" : "Layar terbuka", Toast.LENGTH_SHORT).show();
+                      }
+                  });
+                  topBar.addView(btnLock);
+
+                  hudText = new TextView(this);
+                  hudText.setTextColor(Color.WHITE);
+                  hudText.setTextSize(12);
+                  hudText.setPadding(12, 0, 8, 0);
+                  topBar.addView(hudText);
+
+                  frame.addView(topBar, new FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT, Gravity.TOP));
+                  setContentView(frame);
+
+                  videoView.setOnTouchListener(new View.OnTouchListener() {
+                      @Override public boolean onTouch(View v, MotionEvent ev) {
+                          if (locked) return true;
+                          if (!sp.getBoolean(VideoLibraryActivity.KEY_GESTURES, true)) return false;
+                          if (ev.getAction() == MotionEvent.ACTION_DOWN) {
+                              startX = ev.getX();
+                              startY = ev.getY();
+                          } else if (ev.getAction() == MotionEvent.ACTION_UP) {
+                              float dy = startY - ev.getY();
+                              float w = v.getWidth();
+                              if (Math.abs(dy) > 80) {
+                                  if (startX < w / 2f) {
+                                      WindowManager.LayoutParams lp = getWindow().getAttributes();
+                                      float br = lp.screenBrightness < 0 ? 0.5f : lp.screenBrightness;
+                                      br = Math.max(0.05f, Math.min(1.0f, br + (dy > 0 ? 0.15f : -0.15f)));
+                                      lp.screenBrightness = br;
+                                      getWindow().setAttributes(lp);
+                                      Toast.makeText(VideoPlayerActivity.this, "Kecerahan " + (int)(br * 100) + "%", Toast.LENGTH_SHORT).show();
+                                  } else {
+                                      AudioManager am = (AudioManager) getSystemService(Context.AUDIO_SERVICE);
+                                      if (am != null) {
+                                          am.adjustStreamVolume(AudioManager.STREAM_MUSIC, dy > 0 ? AudioManager.ADJUST_RAISE : AudioManager.ADJUST_LOWER, AudioManager.FLAG_SHOW_UI);
+                                      }
+                                  }
+                              }
+                          }
+                          return false;
+                      }
+                  });
+
+                  videoView.setOnPreparedListener(new MediaPlayer.OnPreparedListener() {
+                      @Override public void onPrepared(MediaPlayer mp) {
+                          activeMp = mp;
+                          if (Build.VERSION.SDK_INT >= 23) {
+                              try {
+                                  float spd = sp.getFloat(VideoLibraryActivity.KEY_SPEED, 1.0f);
+                                  if (spd != 1.0f) mp.setPlaybackParams(mp.getPlaybackParams().setSpeed(spd));
+                              } catch (Throwable ignored) {}
+                          }
+                          if (sp.getBoolean(VideoLibraryActivity.KEY_REMEMBER_POS, true)) {
+                              int saved = sp.getInt("pos_" + playlist.get(currentIndex), 0);
+                              if (saved > 2000) videoView.seekTo(saved);
+                          }
+                          videoView.start();
+                      }
+                  });
+
+                  videoView.setOnCompletionListener(new MediaPlayer.OnCompletionListener() {
+                      @Override public void onCompletion(MediaPlayer mp) {
+                          sp.edit().remove("pos_" + playlist.get(currentIndex)).apply();
+                          if (sp.getBoolean(VideoLibraryActivity.KEY_AUTO_NEXT, true) && currentIndex + 1 < playlist.size()) {
+                              currentIndex++;
+                              loadCurrent();
+                          }
+                      }
+                  });
+
+                  loadCurrent();
+                  handler.post(hudTick);
+              }
+
+              private void loadCurrent() {
+                  File f = new File(playlist.get(currentIndex));
+                  videoView.setVideoURI(Uri.fromFile(f));
+                  Toast.makeText(this, f.getName(), Toast.LENGTH_SHORT).show();
+              }
+
+              @Override
+              protected void onPause() {
+                  super.onPause();
+                  savePos();
+              }
+
+              @Override
+              protected void onDestroy() {
+                  handler.removeCallbacks(hudTick);
+                  super.onDestroy();
+              }
+          }
+          PLY_EOF
+
+      - name: Apply cleanup, Force ID, Folders, Video Tab & Transfer WiFi patch
+        run: |
+          python3 - << 'PY_EOF'
+          import os, re, xml.etree.ElementTree as ET
+
+          APP = "src/app/src/main"
+          RES = os.path.join(APP, "res")
+          JAVA_ROOT = os.path.join(APP, "java")
+
+          ET.register_namespace("android", "http://schemas.android.com/apk/res/android")
+          ET.register_namespace("tools", "http://schemas.android.com/tools")
+          ET.register_namespace("xliff", "urn:oasis:names:tc:xliff:document:1.2")
+
+          def load_strings(folder):
+              data = {}
+              if not os.path.isdir(folder): return data
+              for fn in sorted(os.listdir(folder)):
+                  if fn.startswith("strings") and fn.endswith(".xml"):
+                      p = os.path.join(folder, fn)
+                      try:
+                          tree = ET.parse(p)
+                          for el in tree.getroot().findall("string"):
+                              name = el.get("name")
+                              if name:
+                                  raw = ET.tostring(el, encoding="unicode")
+                                  if ">" in raw and "</string>" in raw:
+                                      data[name] = raw[raw.index(">")+1:raw.rindex("</string>")]
+                      except Exception as e:
+                          print("Warn:", p, e)
+              return data
+
+          id_strings = {}
+          for loc in ["values-in", "values-id", "values-in-rID"]:
+              id_strings.update(load_strings(os.path.join(RES, loc)))
+
+          RENAME_STRINGS = {
+              "pref_category_about": "Transfer WiFi",
+              "label_about": "Transfer WiFi",
+              "local_source": "Sumber lokal komik",
+          }
+          def_dir = os.path.join(RES, "values")
+          for fn in sorted(os.listdir(def_dir)):
+              if fn.startswith("strings") and fn.endswith(".xml"):
+                  p = os.path.join(def_dir, fn)
+                  txt = open(p, encoding="utf-8").read()
+                  orig = txt
+                  for k, v in id_strings.items():
+                      if k in RENAME_STRINGS: v = RENAME_STRINGS[k]
+                      pat = re.compile(r'(<string\b[^>]*\bname="' + re.escape(k) + r'"[^>]*>)(.*?)(</string>)', re.DOTALL)
+                      if pat.search(txt):
+                          txt = pat.sub(lambda m, val=v: m.group(1) + val + m.group(3), txt)
+                  for k, v in RENAME_STRINGS.items():
+                      pat = re.compile(r'(<string\b[^>]*\bname="' + re.escape(k) + r'"[^>]*>)(.*?)(</string>)', re.DOTALL)
+                      if pat.search(txt):
+                          txt = pat.sub(lambda m, val=v: m.group(1) + val + m.group(3), txt)
+                  if txt != orig:
+                      open(p, "w", encoding="utf-8").write(txt)
+
+          # Clean drawer menu
+          nav_xml = os.path.join(RES, "menu", "menu_navigation.xml")
+          if os.path.isfile(nav_xml):
+              txt = open(nav_xml, encoding="utf-8").read()
+              for nid in ["nav_drawer_browse","nav_drawer_extensions","nav_drawer_downloads","nav_drawer_tracking","nav_drawer_batch_add","nav_drawer_migration"]:
+                  pat = re.compile(r'<item\b[^>]*android:id="@\+id/' + re.escape(nid) + r'"[^>]*?/>', re.DOTALL)
+                  txt = pat.sub(lambda m: m.group(0) if 'android:visible="false"' in m.group(0) else re.sub(r"\s*/>$", '\n        android:visible="false" />', m.group(0)), txt)
+              open(nav_xml, "w", encoding="utf-8").write(txt)
+
+          # Register VideoLibraryActivity & VideoPlayerActivity in AndroidManifest.xml
+          manifest = os.path.join(APP, "AndroidManifest.xml")
+          if os.path.isfile(manifest):
+              mt = open(manifest, encoding="utf-8").read()
+              if "VideoLibraryActivity" not in mt:
+                  inject = """        <activity android:name="eu.kanade.tachiyomi.ui.video.VideoLibraryActivity" android:exported="false" />
+                  <activity android:name="eu.kanade.tachiyomi.ui.video.VideoPlayerActivity" android:exported="false" android:configChanges="orientation|screenSize|keyboardHidden" />
+              </application>"""
+                  mt = mt.replace("</application>", inject, 1)
+                  open(manifest, "w", encoding="utf-8").write(mt)
+                  print("Registered Video activities in AndroidManifest.xml")
+
+          # Disable Changelog popup
+          for root, _, files in os.walk(JAVA_ROOT):
+              for fn in files:
+                  if fn.endswith((".kt", ".java")):
+                      p = os.path.join(root, fn)
+                      txt = open(p, encoding="utf-8", errors="replace").read()
+                      if "ChangelogDialogController" in txt and fn != "ChangelogDialogController.kt":
+                          nt = re.sub(r'ChangelogDialogController\([^)]*\)\.showDialog\([^)]*\)', '// changelog disabled', txt)
+                          if nt != txt: open(p, "w", encoding="utf-8").write(nt)
+
+          # Hide Filter "Terunduh" (downloaded) and "Lewd" in library filter sheet XML
+          for root, _, files in os.walk(RES):
+              for fn in files:
+                  if fn.endswith(".xml") and ("filter" in fn.lower() or "library" in fn.lower() or "sheet" in fn.lower()):
+                      p = os.path.join(root, fn)
+                      txt = open(p, encoding="utf-8", errors="replace").read()
+                      orig = txt
+                      for fid in ["downloaded", "lewd", "filter_downloaded", "filter_lewd"]:
+                          pat = re.compile(r'(<[A-Za-z0-9_.]+\b[^>]*android:id="@\+id/' + re.escape(fid) + r'"[^>]*?)(/?>)', re.DOTALL)
+                          if pat.search(txt) and ("visibility=" not in txt or fid in txt):
+                              def hide_v(m):
+                                  tag = m.group(1)
+                                  if "android:visibility" in tag: return m.group(0)
+                                  return tag + '\n            android:visibility="gone"' + m.group(2)
+                              txt = pat.sub(hide_v, txt)
+                      if txt != orig:
+                          open(p, "w", encoding="utf-8").write(txt)
+                          print("Hid filter views in", p)
+
+          # Also hide downloaded & lewd checkboxes in Kotlin filter view if built programmatically
+          for root, _, files in os.walk(JAVA_ROOT):
+              for fn in files:
+                  if "Filter" in fn and fn.endswith(".kt") and "Library" in fn:
+                      p = os.path.join(root, fn)
+                      txt = open(p, encoding="utf-8", errors="replace").read()
+                      orig = txt
+                      for kw in ["binding.downloaded", "binding.lewd", "downloaded.isVisible", "lewd.isVisible"]:
+                          if kw in txt:
+                              txt = txt.replace("downloaded.setOnClickListener", "downloaded.visibility = android.view.View.GONE; downloaded.setOnClickListener")
+                              txt = txt.replace("lewd.setOnClickListener", "lewd.visibility = android.view.View.GONE; lewd.setOnClickListener")
+                      if txt != orig:
+                          open(p, "w", encoding="utf-8").write(txt)
+
+          # Hide requested settings items
+          HIDE_KEYS = [
+              "pref_language","pref_auto_solve_captcha","pref_captcha",
+              "pref_disallow_non_ascii_filenames","pref_download_only_over_wifi","pref_download_new","pref_category_auto_download",
+              "pref_refresh_library_metadata","pref_refresh_library_covers",
+              "eh_download_threads","eh_aggressive_loading","eh_skip_queue_on_retry","eh_settings_category",
+              "pref_dns_over_https","pref_refresh_library_tracking","pref_dump_crash_logs","pref_default_user_agent",
+              "pref_ext_installer","label_extensions","pref_enable_exhentai","pref_enable_integrated_hentai",
+              "pref_enable_delegated_sources","pref_enable_source_blacklist",
+          ]
+          HIDE_LITS = [
+              "Automatically solve captcha","Download threads","Aggressively load pages","Skip queue on retry",
+              "EH Settings","Enable integrated hentai features","Enable delegated sources","Enable source blacklist",
+              "Disallow non-ASCII filenames","Only download over Wi-Fi","Download new chapters","Automatically refresh metadata",
+              "DNS over HTTPS","Dump crash logs","Default user agent string","Refresh library metadata",
+              "Refresh library manga covers","Refresh tracking","Installer","Language",
+          ]
+
+          for root, _, files in os.walk(os.path.join(JAVA_ROOT, "eu/kanade/tachiyomi/ui/setting")):
+              for fn in files:
+                  if fn.endswith(".kt") and fn != "SettingsAboutController.kt":
+                      p = os.path.join(root, fn)
+                      lines = open(p, encoding="utf-8", errors="replace").readlines()
+                      changed = False
+                      i = 0
+                      while i < len(lines):
+                          ln = lines[i]
+                          hit = any(f"R.string.{k}" in ln for k in HIDE_KEYS) or any(f'"{l}"' in ln for l in HIDE_LITS)
+                          if hit and any(w in ln for w in ["title","titleRes","key","category","preference"]):
+                              for j in range(i, min(i + 6, len(lines))):
+                                  if lines[j].strip() == "}" and "isVisible = false" not in "".join(lines[i:j+1]):
+                                      indent = ln[:len(ln) - len(ln.lstrip())]
+                                      lines.insert(j, indent + "isVisible = false\n")
+                                      changed = True
+                                      i = j + 1
+                                      break
+                          i += 1
+                      if changed:
+                          open(p, "w", encoding="utf-8").writelines(lines)
+
+          # Redirect LocalSource from /local to /local komik
+          for root, _, files in os.walk(JAVA_ROOT):
+              for fn in files:
+                  if "LocalSource" in fn and fn.endswith(".kt"):
+                      p = os.path.join(root, fn)
+                      lt = open(p, encoding="utf-8", errors="replace").read()
+                      nlt = lt.replace('"/local"', '"/local komik"').replace('"local"', '"local komik"')
+                      if nlt != lt:
+                          open(p, "w", encoding="utf-8").write(nlt)
+                          print("Redirected LocalSource folder to local komik in", p)
+
+          # Add Komik / Video / Terima folder info inside SettingsDownloadsController.kt & SettingsLibraryController.kt
+          for root, _, files in os.walk(os.path.join(JAVA_ROOT, "eu/kanade/tachiyomi/ui/setting")):
+              for fn in files:
+                  if fn == "SettingsDownloadsController.kt":
+                      p = os.path.join(root, fn)
+                      txt = open(p, encoding="utf-8", errors="replace").read()
+                      if "downloads/komik" not in txt:
+                          inject_dl = """
+                  screen.addPreference(androidx.preference.PreferenceCategory(screen.context).apply { title = "Folder Terpisah (Otomatis)" })
+                  screen.addPreference(androidx.preference.Preference(screen.context).apply {
+                      title = "Local Komik"
+                      summary = eu.kanade.tachiyomi.ui.setting.WifiTransferHelper.getLocalKomikDir().absolutePath
+                  })
+                  screen.addPreference(androidx.preference.Preference(screen.context).apply {
+                      title = "Local Video"
+                      summary = eu.kanade.tachiyomi.ui.setting.WifiTransferHelper.getLocalVideoDir().absolutePath
+                  })
+                  screen.addPreference(androidx.preference.Preference(screen.context).apply {
+                      title = "Downloads (Terima Transfer WiFi)"
+                      summary = eu.kanade.tachiyomi.ui.setting.WifiTransferHelper.getDownloadsBase().absolutePath + " (video, gambar, musik, apk, file)" 
+                  })
+          """
+                          txt = re.sub(r'(override fun setupPreferenceScreen\([^)]*\)[^{]*\{)', r'\1' + inject_dl, txt, count=1)
+                          open(p, "w", encoding="utf-8").write(txt)
+                          print("Added 3 folder entries in SettingsDownloadsController.kt")
+                  elif fn == "SettingsLibraryController.kt":
+                      p = os.path.join(root, fn)
+                      txt = open(p, encoding="utf-8", errors="replace").read()
+                      if "Kategori Komik" not in txt:
+                          inject_lib = """
+                  screen.addPreference(androidx.preference.PreferenceCategory(screen.context).apply { title = "Kategori Komik & Video" })
+                  screen.addPreference(androidx.preference.Preference(screen.context).apply {
+                      title = "Kategori Komik"
+                      summary = "Folder: " + eu.kanade.tachiyomi.ui.setting.WifiTransferHelper.getKomikDir().absolutePath
+                  })
+                  screen.addPreference(androidx.preference.Preference(screen.context).apply {
+                      title = "Kategori Video (Yume)"
+                      summary = "Folder: " + eu.kanade.tachiyomi.ui.setting.WifiTransferHelper.getVideoDir().absolutePath
+                      setOnPreferenceClickListener {
+                          screen.context.startActivity(android.content.Intent(screen.context, eu.kanade.tachiyomi.ui.video.VideoLibraryActivity::class.java))
+                          true
+                      }
+                  })
+          """
+                          txt = re.sub(r'(override fun setupPreferenceScreen\([^)]*\)[^{]*\{)', r'\1' + inject_lib, txt, count=1)
+                          open(p, "w", encoding="utf-8").write(txt)
+                          print("Added Komik & Video categories in SettingsLibraryController.kt")
+
+          # SettingsMainController.kt & SourceController.kt toolbar cleanup
+          for root, _, files in os.walk(JAVA_ROOT):
+              for fn in files:
+                  if fn == "SettingsMainController.kt":
+                      p = os.path.join(root, fn)
+                      txt = open(p, encoding="utf-8", errors="replace").read()
+                      for target in ["R.string.pref_category_tracking", "R.string.browse"]:
+                          if target in txt:
+                              out = []
+                              for ln in txt.splitlines(True):
+                                  out.append(ln)
+                                  if target in ln and "titleRes" in ln:
+                                      out.append(ln[:len(ln)-len(ln.lstrip())] + "isVisible = false\n")
+                              txt = "".join(out)
+                      txt = re.sub(r'(override fun onCreateOptionsMenu\([^)]*\)\s*\{)', r'\1\n        menu.clear()\n        return', txt)
+                      txt = re.sub(r'(override fun onPrepareOptionsMenu\([^)]*\)\s*\{)', r'\1\n        menu.clear()\n        return', txt)
+                      open(p, "w", encoding="utf-8").write(txt)
+                  elif fn == "SourceController.kt":
+                      p = os.path.join(root, fn)
+                      txt = open(p, encoding="utf-8", errors="replace").read()
+                      txt = re.sub(r'(override fun onCreateOptionsMenu\([^)]*\)\s*\{)', r'\1\n        menu.clear()\n        return', txt)
+                      txt = re.sub(r'(override fun onPrepareOptionsMenu\([^)]*\)\s*\{)', r'\1\n        menu.clear()\n        return', txt)
+                      if "Sumber lokal video" not in txt:
+                          inject_src_vid = r'''\1
+                  try {
+                      val ctx = view.context
+                      val vg = view as? android.view.ViewGroup
+                      if (vg != null && vg.findViewWithTag<android.view.View>("local_video_source_card") == null) {
+                          val card = android.widget.LinearLayout(ctx).apply {
+                              tag = "local_video_source_card"
+                              orientation = android.widget.LinearLayout.HORIZONTAL
+                              setBackgroundColor(android.graphics.Color.WHITE)
+                              setPadding(36, 28, 36, 28)
+                              gravity = android.view.Gravity.CENTER_VERTICAL
+                              elevation = 4f
+                              setOnClickListener {
+                                  ctx.startActivity(android.content.Intent(ctx, eu.kanade.tachiyomi.ui.video.VideoLibraryActivity::class.java))
+                              }
+                          }
+                          val lbl = android.widget.TextView(ctx).apply {
+                              text = "Sumber lokal video"
+                              setTextColor(android.graphics.Color.parseColor("#222222"))
+                              textSize = 15f
+                              layoutParams = android.widget.LinearLayout.LayoutParams(0, android.view.ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
+                          }
+                          val btn = android.widget.TextView(ctx).apply {
+                              text = "JELAJAHI"
+                              setTextColor(android.graphics.Color.parseColor("#2196F3"))
+                              textSize = 13f
+                          }
+                          card.addView(lbl)
+                          card.addView(btn)
+                          val clp = android.widget.FrameLayout.LayoutParams(
+                              android.view.ViewGroup.LayoutParams.MATCH_PARENT,
+                              android.view.ViewGroup.LayoutParams.WRAP_CONTENT,
+                              android.view.Gravity.TOP
+                          ).apply { topMargin = 240; leftMargin = 24; rightMargin = 24 }
+                          vg.addView(card, clp)
+                      }
+                  } catch (_: Throwable) {}
+          '''
+                          txt = re.sub(r'(override fun onViewCreated\(view: View\)\s*\{)', inject_src_vid, txt, count=1)
+                      open(p, "w", encoding="utf-8").write(txt)
+                  elif fn == "MainActivity.kt":
+                      p = os.path.join(root, fn)
+                      txt = open(p, encoding="utf-8", errors="replace").read()
+                      if "WifiTransferHelper.ensureAppFolders()" not in txt:
+                          inject_main = r"""\1
+                  eu.kanade.tachiyomi.ui.setting.WifiTransferHelper.ensureAppFolders()
+                  try {
+                      val contentRoot = findViewById<android.view.ViewGroup>(android.R.id.content)
+                      if (contentRoot != null && contentRoot.findViewWithTag<android.view.View>("bottom_komik_video_bar") == null) {
+                          val bar = android.widget.LinearLayout(this).apply {
+                              tag = "bottom_komik_video_bar"
+                              orientation = android.widget.LinearLayout.HORIZONTAL
+                              setBackgroundColor(android.graphics.Color.parseColor("#F5F5F5"))
+                              setPadding(0, 6, 0, 6)
+                          }
+                          val bKomik = android.widget.Button(this).apply {
+                              text = "Komik"
+                              setBackgroundColor(android.graphics.Color.TRANSPARENT)
+                              setTextColor(android.graphics.Color.parseColor("#2196F3"))
+                          }
+                          val bVideo = android.widget.Button(this).apply {
+                              text = "Video"
+                              setBackgroundColor(android.graphics.Color.TRANSPARENT)
+                              setTextColor(android.graphics.Color.parseColor("#555555"))
+                              setOnClickListener {
+                                  startActivity(android.content.Intent(this@MainActivity, eu.kanade.tachiyomi.ui.video.VideoLibraryActivity::class.java))
+                              }
+                          }
+                          bar.addView(bKomik, android.widget.LinearLayout.LayoutParams(0, android.view.ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
+                          bar.addView(bVideo, android.widget.LinearLayout.LayoutParams(0, android.view.ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
+                          val lp = android.widget.FrameLayout.LayoutParams(
+                              android.view.ViewGroup.LayoutParams.MATCH_PARENT,
+                              android.view.ViewGroup.LayoutParams.WRAP_CONTENT,
+                              android.view.Gravity.BOTTOM
+                          )
+                          contentRoot.addView(bar, lp)
+                      }
+                  } catch (_: Throwable) {}
+          """
+                          txt = re.sub(r'(super\.onCreate\(savedInstanceState\))', inject_main, txt, count=1)
+                          open(p, "w", encoding="utf-8").write(txt)
+                          print("Injected 2-tab Komik/Video bottom bar into MainActivity.kt")
+
+          # Replace SettingsAboutController.kt body with upgraded Transfer WiFi (Internal/SD + 1-folder ZIP)
+          about_path = os.path.join(JAVA_ROOT, "eu/kanade/tachiyomi/ui/setting/SettingsAboutController.kt")
+          if os.path.isfile(about_path):
+              orig = open(about_path, encoding="utf-8", errors="replace").read()
+              m = re.search(r'^package\s+[\w.]+', orig, re.MULTILINE)
+              pkg = m.group(0) if m else "package eu.kanade.tachiyomi.ui.setting"
+              open(about_path, "w", encoding="utf-8").write(pkg + """
+
+          import android.app.Activity
+          import androidx.preference.Preference
+          import androidx.preference.PreferenceCategory
+          import androidx.preference.PreferenceScreen
+          import androidx.preference.SwitchPreferenceCompat
+
+          class SettingsAboutController : SettingsController() {
+              override fun getTitle(): String? = "Transfer WiFi"
+              override fun setupPreferenceScreen(screen: PreferenceScreen) = with(screen) {
+                  val ctx = context
+                  val act = activity as? Activity
+                  WifiTransferHelper.ensureAppFolders()
+                  fun refreshAll() {
+                      val running = WifiTransferHelper.isServerRunning()
+                      findPreference<SwitchPreferenceCompat>("wifi_server_toggle")?.apply {
+                          isChecked = running
+                          summary = if (running) "Aktif — ${WifiTransferHelper.getServerUrl(ctx)}" else "Mati — ketuk untuk menyalakan server WiFi"
+                      }
+                      findPreference<Preference>("wifi_server_url")?.summary = WifiTransferHelper.getServerUrl(ctx)
+                      findPreference<Preference>("wifi_server_port")?.summary = WifiTransferHelper.getPort(ctx).toString()
+                      findPreference<Preference>("wifi_share_folder")?.summary = WifiTransferHelper.getSharePath(ctx)
+                      findPreference<Preference>("wifi_recv_folder")?.summary = WifiTransferHelper.getRecvDirPath(ctx)
+                  }
+                  val listener = WifiTransferHelper.StatusListener { activity?.runOnUiThread { refreshAll() } }
+
+                  val catSend = PreferenceCategory(ctx).apply { title = "Kirim File / 1 Folder (Server WiFi)" }
+                  addPreference(catSend)
+                  catSend.addPreference(SwitchPreferenceCompat(ctx).apply {
+                      key = "wifi_server_toggle"
+                      title = "Aktifkan Server WiFi"
+                      isPersistent = false
+                      isChecked = WifiTransferHelper.isServerRunning()
+                      setOnPreferenceChangeListener { _, v ->
+                          if (v as? Boolean == true) WifiTransferHelper.startServer(ctx, listener)
+                          else WifiTransferHelper.stopServer(ctx, listener)
+                          true
+                      }
+                  })
+                  catSend.addPreference(Preference(ctx).apply {
+                      key = "wifi_server_url"
+                      title = "Alamat Server (Salin)"
+                      setOnPreferenceClickListener { WifiTransferHelper.copyServerUrl(ctx); true }
+                  })
+                  catSend.addPreference(Preference(ctx).apply {
+                      key = "wifi_share_folder"
+                      title = "Pilih File / Folder (Internal / SD Card)"
+                      setOnPreferenceClickListener { if (act != null) WifiTransferHelper.showQuickSharePicker(act, listener); true }
+                  })
+
+                  val catRecv = PreferenceCategory(ctx).apply { title = "Terima dari HP Lain / Yume" }
+                  addPreference(catRecv)
+                  catRecv.addPreference(Preference(ctx).apply {
+                      key = "wifi_scan_peers"
+                      title = "Deteksi Otomatis (Scan WiFi)"
+                      summary = "Terima video, gambar, APK, dokumen, atau 1 folder ZIP"
+                      setOnPreferenceClickListener { if (act != null) WifiTransferHelper.scanPeers(act); true }
+                  })
+                  catRecv.addPreference(Preference(ctx).apply {
+                      key = "wifi_manual_ip"
+                      title = "Masukkan IP Manual"
+                      summary = "Contoh: 192.168.1.5 (riwayat IP tersimpan)"
+                      setOnPreferenceClickListener { if (act != null) WifiTransferHelper.showManualIpDialog(act); true }
+                  })
+
+                  val catCfg = PreferenceCategory(ctx).apply { title = "Pengaturan Transfer WiFi" }
+                  addPreference(catCfg)
+                  catCfg.addPreference(Preference(ctx).apply {
+                      key = "wifi_server_port"
+                      title = "Port Server"
+                      setOnPreferenceClickListener { if (act != null) WifiTransferHelper.showPortDialog(act, listener); true }
+                  })
+                  catCfg.addPreference(Preference(ctx).apply {
+                      key = "wifi_recv_folder"
+                      title = "Folder Tujuan Terima"
+                      setOnPreferenceClickListener { if (act != null) WifiTransferHelper.showRecvFolderDialog(act, listener); true }
+                  })
+                  refreshAll()
+              }
+          }
+          """)
+          PY_EOF
+
+      - name: Build Android 5-7 APK (devApi21Release)
+        run: |
+          cd src
           chmod +x gradlew
           ./gradlew assembleDevApi21Release --no-daemon
 
-      - uses: actions/upload-artifact@v4
+      - name: Upload APK artifact
+        uses: actions/upload-artifact@v4
         with:
-          name: TachiyomiAZ-v8.9.2-J2Pro-ID-Final
+          name: TachiyomiAZ-v8.9.2-J2Pro-KomikVideo-WiFi
           path: src/app/build/outputs/apk/devApi21/release/*.apk
