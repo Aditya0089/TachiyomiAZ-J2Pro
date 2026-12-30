@@ -1424,6 +1424,29 @@ jobs:
           import os, re, xml.etree.ElementTree as ET
 
           APP = "src/app/src/main"
+          # Shrink APK to 32-bit armeabi-v7a only (Galaxy J2 Pro & A13)
+          gradle_file = "src/app/build.gradle"
+          if os.path.isfile(gradle_file):
+              gt = open(gradle_file, encoding="utf-8").read()
+              gt2 = re.sub(r'abiFilters\s+[^\n}]+', 'abiFilters "armeabi-v7a"', gt)
+              if "resConfigs" not in gt2 and "defaultConfig {" in gt2:
+                  gt2 = gt2.replace("defaultConfig {", 'defaultConfig {\n        resConfigs "en", "in", "id"', 1)
+              if gt2 != gt:
+                  open(gradle_file, "w", encoding="utf-8").write(gt2)
+                  print("Patched gradle: armeabi-v7a + resConfigs (light APK)")
+
+          # J2 Pro smooth 60fps & low-GC manifest flags (without removing any feature)
+          mf_opt = os.path.join(APP, "AndroidManifest.xml")
+          if os.path.isfile(mf_opt):
+              mt = open(mf_opt, encoding="utf-8").read()
+              morig = mt
+              if "android:hardwareAccelerated=" not in mt:
+                  mt = mt.replace("<application", '<application android:hardwareAccelerated="true"', 1)
+              if "android:largeHeap=" not in mt:
+                  mt = mt.replace("<application", '<application android:largeHeap="true"', 1)
+              if mt != morig:
+                  open(mf_opt, "w", encoding="utf-8").write(mt)
+                  print("Enabled hardwareAccelerated & largeHeap in AndroidManifest.xml")
           RES = os.path.join(APP, "res")
           JAVA_ROOT = os.path.join(APP, "java")
 
