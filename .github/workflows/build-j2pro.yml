@@ -30,7 +30,7 @@ jobs:
           find src/app/src/main/java -name "*ChangelogDialogController*.kt" -exec sed -i 's/showDialog(router)/Unit/g' {} +
           find src/app/src/main/java -name "MainActivity.kt" -exec sed -i 's/ChangelogDialogController().showDialog(router)/Unit/g' {} +
 
-          # 4. Sembunyikan fitur-fitur di Settings & Menu secara aman (isVisible = false)
+          # 4. Sembunyikan fitur-fitur di Settings & Menu secara aman (XML valid!)
           python3 - << 'PY'
           import os, re, glob
 
@@ -78,8 +78,13 @@ jobs:
               mtxt = open(mpath, encoding='utf-8').read()
               morig = mtxt
               for mid in ['nav_drawer_browse', 'nav_drawer_extensions', 'nav_drawer_downloads', 'nav_drawer_tracking', 'nav_drawer_batch_add', 'nav_drawer_eh_batch_add']:
-                  mtxt = re.sub(rf'(android:id="@\+id/{mid}"[^>]*?)>', r'\1 android:visible="false">', mtxt)
-                  mtxt = mtxt.replace('android:visible="false" android:visible="false"', 'android:visible="false"')
+                  def repl(m):
+                      body, slash = m.group(1), m.group(2)
+                      if 'android:visible=' in body:
+                          body = re.sub(r'android:visible="[^"]*"', 'android:visible="false"', body)
+                          return f'{body}{slash}>'
+                      return f'{body} android:visible="false" {slash}>'
+                  mtxt = re.sub(rf'(<item\b[^>]*?android:id="@\+id/{mid}"[^>]*?)(\s*/?)>', repl, mtxt)
               if mtxt != morig:
                   open(mpath, 'w', encoding='utf-8').write(mtxt)
                   print("Patched menu:", os.path.basename(mpath))
