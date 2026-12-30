@@ -15,17 +15,18 @@ jobs:
 
       - name: Patch Lengkap - J2 Pro, Force Bahasa ID, Hapus Semua Item Dilingkari
         run: |
-          # 1. Target J2 Pro (armeabi-v7a) & matikan auto-updater
           sed -i 's|abiFilters "armeabi-v7a", "arm64-v8a", "x86", "x86_64"|abiFilters "armeabi-v7a"|' src/app/build.gradle
           sed -i 's|buildConfigField "boolean", "INCLUDE_UPDATER", "true"|buildConfigField "boolean", "INCLUDE_UPDATER", "false"|g' src/app/build.gradle
 
-          # 2. Hilangkan popup Changelog
           find src/app/src/main/java -name "*ChangelogDialogController*.kt" -exec sed -i 's/showDialog(router)/Unit/g' {} +
           find src/app/src/main/java -name "MainActivity.kt" -exec sed -i 's/ChangelogDialogController().showDialog(router)/Unit/g' {} +
 
-          # 3. Force Bahasa Indonesia + Sembunyikan SEMUA item yang dilingkari by exact label
           python3 - << 'PY'
           import os, re, glob, xml.etree.ElementTree as ET
+
+          ET.register_namespace('xliff', 'urn:oasis:names:tc:xliff:document:1.2')
+          ET.register_namespace('tools', 'http://schemas.android.com/tools')
+          ET.register_namespace('android', 'http://schemas.android.com/apk/res/android')
 
           target_texts = [
               "Automatically solve captcha",
@@ -71,7 +72,7 @@ jobs:
               for line in lines:
                   new_lines.append(line)
                   for rname in target_res_names:
-                      if f'R.string.{rname}' in line and ('titleRes' in line or 'title =' in line):
+                      if f'R.string.{rname}' in line and ('titleRes' in line or 'title =' in line or 'title=' in line):
                           indent = re.match(r'^(\s*)', line).group(1)
                           new_lines.append(f'{indent}isVisible = false\n')
                           patched_count += 1
@@ -104,8 +105,7 @@ jobs:
                       tr = ET.parse(xp)
                       for el in tr.getroot().findall('string'):
                           n = el.attrib.get('name', '')
-                          t = ''.join(el.itertext())
-                          if n and t:
+                          if n and ''.join(el.itertext()):
                               in_map[n] = el
                   except Exception:
                       pass
