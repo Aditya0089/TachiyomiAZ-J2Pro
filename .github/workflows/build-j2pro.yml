@@ -1783,6 +1783,8 @@ jobs:
               public static final String KEY_AUTO_NEXT = "video_auto_next";
               public static final String KEY_SHOW_HUD = "video_show_hud";
               public static final String KEY_GESTURES = "video_gestures";
+              public static final String KEY_FAVORITES = "video_favorites_set";
+              private boolean favoritesOnly = false;
 
               private static final List<String> VIDEO_EXT = Arrays.asList(".mp4", ".mkv", ".webm", ".avi", ".3gp", ".mov", ".m4v");
               private static final LruCache<String, Bitmap> thumbCache = new LruCache<>(24);
@@ -1847,6 +1849,7 @@ jobs:
               protected void onCreate(Bundle savedInstanceState) {
                   super.onCreate(savedInstanceState);
                   WifiTransferHelper.ensureAppFolders();
+                  favoritesOnly = getIntent().getBooleanExtra("favorites_only", false);
 
                   LinearLayout root = new LinearLayout(this);
                   root.setOrientation(LinearLayout.VERTICAL);
@@ -1869,7 +1872,7 @@ jobs:
                   bar.addView(btnBack);
 
                   TextView title = new TextView(this);
-                  title.setText("Sumber lokal");
+                  title.setText(favoritesOnly ? "Perpustakaan" : "Sumber lokal");
                   title.setTextColor(Color.parseColor("#111827"));
                   title.setTextSize(19);
                   title.setTypeface(null, Typeface.BOLD);
@@ -1954,7 +1957,9 @@ jobs:
                   root.addView(div2, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 1));
 
                   emptyView = new TextView(this);
-                  emptyView.setText("Belum ada video di:\n" + WifiTransferHelper.getLocalVideoDir().getAbsolutePath());
+                  emptyView.setText(favoritesOnly
+                          ? "Belum ada video favorit.\nBuka Sumber lokal → VIDEO → ketuk ★ Favorit."
+                          : "Belum ada video di:\n" + WifiTransferHelper.getLocalVideoDir().getAbsolutePath());
                   emptyView.setPadding(dp(24), dp(48), dp(24), dp(24));
                   emptyView.setGravity(Gravity.CENTER);
                   emptyView.setTextColor(Color.parseColor("#6B7280"));
@@ -2131,6 +2136,42 @@ jobs:
                       @Override public void onClick(View v) { playEpisode(e, 0); }
                   });
                   infoPane.addView(playBtn, pblp);
+
+                  final SharedPreferences favSp = getSharedPreferences(PREF, Context.MODE_PRIVATE);
+                  final String favKey = e.thumbSource != null ? e.thumbSource.getAbsolutePath() : e.title;
+                  final TextView favBtn = new TextView(this);
+                  final Runnable syncFavBtn = new Runnable() {
+                      @Override public void run() {
+                          java.util.Set<String> fs = new java.util.HashSet<>(favSp.getStringSet(KEY_FAVORITES, new java.util.HashSet<String>()));
+                          boolean isFav = fs.contains(favKey);
+                          favBtn.setText(isFav ? "★   DI PERPUSTAKAAN (HAPUS)" : "☆   TAMBAH KE PERPUSTAKAAN");
+                          favBtn.setTextColor(isFav ? Color.WHITE : Color.parseColor("#2196F3"));
+                          favBtn.setBackground(rr(isFav ? Color.parseColor("#1976D2") : Color.parseColor("#EFF6FF"), Color.parseColor("#2196F3"), dp(1), dp(10)));
+                      }
+                  };
+                  favBtn.setTextSize(13f);
+                  favBtn.setTypeface(null, Typeface.BOLD);
+                  favBtn.setGravity(Gravity.CENTER);
+                  favBtn.setPadding(0, dp(11), 0, dp(11));
+                  LinearLayout.LayoutParams fblp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+                  fblp.topMargin = dp(10);
+                  favBtn.setOnClickListener(new View.OnClickListener() {
+                      @Override public void onClick(View v) {
+                          java.util.Set<String> fs = new java.util.HashSet<>(favSp.getStringSet(KEY_FAVORITES, new java.util.HashSet<String>()));
+                          if (fs.contains(favKey)) {
+                              fs.remove(favKey);
+                              Toast.makeText(VideoLibraryActivity.this, "Dihapus dari Perpustakaan Video", Toast.LENGTH_SHORT).show();
+                          } else {
+                              fs.add(favKey);
+                              Toast.makeText(VideoLibraryActivity.this, "Ditambahkan ke Perpustakaan Video", Toast.LENGTH_SHORT).show();
+                          }
+                          favSp.edit().putStringSet(KEY_FAVORITES, fs).apply();
+                          syncFavBtn.run();
+                          applyFilter();
+                      }
+                  });
+                  syncFavBtn.run();
+                  infoPane.addView(favBtn, fblp);
                   content.addView(infoPane);
 
                   // EPISODE pane (clean rows + blue Play FAB matching SS 4)
@@ -2289,7 +2330,10 @@ jobs:
               private void applyFilter() {
                   String q = searchBox == null ? "" : searchBox.getText().toString().trim().toLowerCase();
                   shownEntries.clear();
+                  java.util.Set<String> favSet = getSharedPreferences(PREF, Context.MODE_PRIVATE).getStringSet(KEY_FAVORITES, new java.util.HashSet<String>());
                   for (VideoEntry e : allEntries) {
+                      String fk = e.thumbSource != null ? e.thumbSource.getAbsolutePath() : e.title;
+                      if (favoritesOnly && !favSet.contains(fk)) continue;
                       if (q.isEmpty() || e.title.toLowerCase().contains(q)) shownEntries.add(e);
                   }
                   emptyView.setVisibility(shownEntries.isEmpty() ? View.VISIBLE : View.GONE);
@@ -2364,7 +2408,11 @@ jobs:
           import android.content.IntentFilter;
           import android.content.SharedPreferences;
           import android.content.pm.ActivityInfo;
+          import android.database.Cursor;
           import android.graphics.Color;
+          import android.graphics.SurfaceTexture;
+          import android.graphics.Typeface;
+          import android.graphics.drawable.GradientDrawable;
           import android.media.AudioManager;
           import android.media.MediaPlayer;
           import android.net.Uri;
@@ -2373,48 +2421,116 @@ jobs:
           import android.os.Bundle;
           import android.os.Handler;
           import android.os.Looper;
+          import android.os.StrictMode;
+          import android.provider.OpenableColumns;
+          import android.util.TypedValue;
           import android.view.Gravity;
           import android.view.MotionEvent;
+          import android.view.Surface;
+          import android.view.TextureView;
           import android.view.View;
           import android.view.ViewGroup;
           import android.view.WindowManager;
-          import android.widget.Button;
           import android.widget.FrameLayout;
           import android.widget.LinearLayout;
-          import android.widget.MediaController;
+          import android.widget.SeekBar;
           import android.widget.TextView;
           import android.widget.Toast;
-          import android.widget.VideoView;
 
+          import java.io.BufferedReader;
           import java.io.File;
+          import java.io.InputStream;
+          import java.io.InputStreamReader;
+          import java.io.RandomAccessFile;
+          import java.lang.reflect.Method;
+          import java.nio.charset.Charset;
           import java.text.SimpleDateFormat;
           import java.util.ArrayList;
+          import java.util.Collections;
+          import java.util.Comparator;
           import java.util.Date;
+          import java.util.List;
           import java.util.Locale;
+          import java.util.regex.Matcher;
+          import java.util.regex.Pattern;
 
-          public class VideoPlayerActivity extends Activity {
+          public class VideoPlayerActivity extends Activity implements TextureView.SurfaceTextureListener {
 
-              private VideoView videoView;
-              private TextView hudText;
+              private static final int REQ_PICK_SUB = 7021;
+
+              private static class SubCue {
+                  final int startMs;
+                  final int endMs;
+                  final String text;
+                  SubCue(int s, int e, String t) { startMs = s; endMs = e; text = t; }
+              }
+
+              private static class SubTrack {
+                  final String name;
+                  final int trackNum; // -1 for external/native
+                  final String codecId;
+                  final ArrayList<SubCue> cues;
+                  SubTrack(String name, int trackNum, String codecId, ArrayList<SubCue> cues) {
+                      this.name = name;
+                      this.trackNum = trackNum;
+                      this.codecId = codecId;
+                      this.cues = cues;
+                  }
+              }
+
+              private FrameLayout rootFrame;
+              private TextureView textureView;
+              private Surface videoSurface;
+              private MediaPlayer mp;
+              private boolean isPrepared = false;
+              private boolean isDestroyed = false;
+              private boolean videoRendered = false;
+              private boolean codecWarningShown = false;
+              private int videoWidth = 0;
+              private int videoHeight = 0;
+              private int currentSpeedIdx = 1; // 1.0x
+              private float activeSpeed = 1.0f;
+
+              private View controlsWrap;
+              private View warningBanner;
+              private TextView titleTv, hudTv, curTv, totTv, playBtn, gestureHud, lockFab, subTv, subBtn, speedBtn;
+              private SeekBar seekBar;
+
               private ArrayList<String> playlist;
               private int currentIndex = 0;
               private boolean locked = false;
+              private boolean controlsVisible = true;
+              private boolean isDragging = false;
               private float startX = 0f, startY = 0f;
-              private MediaPlayer activeMp = null;
+              private int lastCueIdx = -1;
+              private int scanToken = 0;
+
+              private final ArrayList<SubTrack> subTracks = new ArrayList<SubTrack>();
+              private int activeSubIdx = -1; // -1 = Off
+
               private final Handler handler = new Handler(Looper.getMainLooper());
               private SharedPreferences sp;
 
-              private final Runnable hudTick = new Runnable() {
-                  @Override public void run() {
-                      if (hudText != null && sp.getBoolean(VideoLibraryActivity.KEY_SHOW_HUD, true)) {
-                          String clock = new SimpleDateFormat("HH:mm", Locale.getDefault()).format(new Date());
-                          int bat = getBatteryPct();
-                          hudText.setText(clock + "  |  " + bat + "%");
-                      }
-                      savePos();
-                      handler.postDelayed(this, 5000);
-                  }
-              };
+              private int dp(float v) {
+                  return (int) TypedValue.applyDimension(TypedValue.COMPLEX_UNIT_DIP, v, getResources().getDisplayMetrics());
+              }
+
+              private GradientDrawable pill(int color, float radiusDp) {
+                  GradientDrawable gd = new GradientDrawable();
+                  gd.setColor(color);
+                  gd.setCornerRadius(dp(radiusDp));
+                  return gd;
+              }
+
+              private String fmtTime(int ms) {
+                  if (ms < 0) ms = 0;
+                  int totalSec = ms / 1000;
+                  int h = totalSec / 3600;
+                  int m = (totalSec % 3600) / 60;
+                  int s = totalSec % 60;
+                  if (h > 0) return String.format(Locale.US, "%d:%02d:%02d", h, m, s);
+                  return String.format(Locale.US, "%02d:%02d", m, s);
+              }
 
               private int getBatteryPct() {
                   try {
@@ -2428,13 +2544,378 @@ jobs:
                   return 0;
               }
 
+              private void showGestureHud(String msg) {
+                  if (gestureHud == null) return;
+                  gestureHud.setText(msg);
+                  gestureHud.setVisibility(View.VISIBLE);
+                  handler.removeCallbacks(hideGesture);
+                  handler.postDelayed(hideGesture, 1100);
+              }
+
+              private final Runnable hideGesture = new Runnable() {
+                  @Override public void run() {
+                      if (gestureHud != null) gestureHud.setVisibility(View.GONE);
+                  }
+              };
+
+              private final Runnable autoHide = new Runnable() {
+                  @Override public void run() {
+                      if (!locked && controlsVisible && isPlayerPlaying()) {
+                          controlsVisible = false;
+                          controlsWrap.setVisibility(View.GONE);
+                          updateSubMargin();
+                      }
+                  }
+              };
+
+              private final Runnable blackScreenCheck = new Runnable() {
+                  @Override public void run() {
+                      if (isDestroyed || codecWarningShown || !isPrepared) return;
+                      try {
+                          if (mp != null && mp.isPlaying() && (videoWidth == 0 || !videoRendered)) {
+                              codecWarningShown = true;
+                              showCodecWarning("Suara berjalan, tapi gambar hitam. Codec video ini (mis. HEVC/H.265 10-bit di MKV) mungkin tidak didukung HP ini.");
+                          }
+                      } catch (Throwable ignored) {}
+                  }
+              };
+
+              private boolean isPlayerPlaying() {
+                  try { return mp != null && isPrepared && mp.isPlaying(); } catch (Throwable ignored) { return false; }
+              }
+
+              private int getPlayerPos() {
+                  try { return (mp != null && isPrepared) ? mp.getCurrentPosition() : 0; } catch (Throwable ignored) { return 0; }
+              }
+
+              private int getPlayerDur() {
+                  try { return (mp != null && isPrepared) ? mp.getDuration() : 0; } catch (Throwable ignored) { return 0; }
+              }
+
+              private void seekPlayer(int ms) {
+                  try {
+                      if (mp != null && isPrepared) {
+                          if (ms < 0) ms = 0;
+                          int d = getPlayerDur();
+                          if (d > 0 && ms > d) ms = d;
+                          mp.seekTo(ms);
+                          lastCueIdx = -1;
+                      }
+                  } catch (Throwable ignored) {}
+              }
+
+              private void resetAutoHide() {
+                  handler.removeCallbacks(autoHide);
+                  handler.postDelayed(autoHide, 3500);
+              }
+
+              private void updateSubMargin() {
+                  if (subTv == null) return;
+                  FrameLayout.LayoutParams lp = (FrameLayout.LayoutParams) subTv.getLayoutParams();
+                  if (lp != null) {
+                      lp.bottomMargin = controlsVisible ? dp(68) : dp(22);
+                      subTv.setLayoutParams(lp);
+                  }
+              }
+
+              private void updateSubtitleAt(int posMs) {
+                  if (subTv == null) return;
+                  if (activeSubIdx < 0 || activeSubIdx >= subTracks.size()) {
+                      if (subTv.getVisibility() != View.GONE) subTv.setVisibility(View.GONE);
+                      return;
+                  }
+                  ArrayList<SubCue> cues = subTracks.get(activeSubIdx).cues;
+                  if (cues == null || cues.isEmpty()) {
+                      subTv.setVisibility(View.GONE);
+                      return;
+                  }
+                  // Fast sequential scan first
+                  String found = null;
+                  if (lastCueIdx >= 0 && lastCueIdx < cues.size()) {
+                      SubCue c = cues.get(lastCueIdx);
+                      if (posMs >= c.startMs && posMs <= c.endMs) {
+                          found = c.text;
+                      } else if (lastCueIdx + 1 < cues.size()) {
+                          SubCue n = cues.get(lastCueIdx + 1);
+                          if (posMs >= n.startMs && posMs <= n.endMs) {
+                              lastCueIdx++;
+                              found = n.text;
+                          }
+                      }
+                  }
+                  if (found == null) {
+                      for (int i = 0; i < cues.size(); i++) {
+                          SubCue c = cues.get(i);
+                          if (posMs >= c.startMs && posMs <= c.endMs) {
+                              lastCueIdx = i;
+                              found = c.text;
+                              break;
+                          }
+                          if (c.startMs > posMs) break;
+                      }
+                  }
+                  if (found != null && found.length() > 0) {
+                      if (!found.equals(subTv.getText().toString())) subTv.setText(found);
+                      if (subTv.getVisibility() != View.VISIBLE) subTv.setVisibility(View.VISIBLE);
+                  } else {
+                      if (subTv.getVisibility() != View.GONE) subTv.setVisibility(View.GONE);
+                  }
+              }
+
+              private final Runnable tick = new Runnable() {
+                  @Override public void run() {
+                      if (isDestroyed) return;
+                      try {
+                          if (hudTv != null) {
+                              if (sp.getBoolean(VideoLibraryActivity.KEY_SHOW_HUD, true)) {
+                                  String clock = new SimpleDateFormat("HH:mm", Locale.getDefault()).format(new Date());
+                                  hudTv.setText(clock + "  •  " + getBatteryPct() + "%");
+                                  hudTv.setVisibility(View.VISIBLE);
+                              } else hudTv.setVisibility(View.GONE);
+                          }
+                          int dur = getPlayerDur();
+                          int pos = getPlayerPos();
+                          if (isPrepared && !isDragging) {
+                              if (dur > 0) {
+                                  seekBar.setMax(dur);
+                                  seekBar.setProgress(pos);
+                                  curTv.setText(fmtTime(pos));
+                                  totTv.setText(fmtTime(dur));
+                              }
+                              playBtn.setText(isPlayerPlaying() ? "❚❚" : "▶");
+                          }
+                          if (isPrepared) updateSubtitleAt(pos);
+                          savePos();
+                      } catch (Throwable ignored) {}
+                      handler.postDelayed(this, 250);
+                  }
+              };
+
               private void savePos() {
                   try {
-                      if (sp.getBoolean(VideoLibraryActivity.KEY_REMEMBER_POS, true) && videoView != null && playlist != null && currentIndex < playlist.size()) {
-                          int pos = videoView.getCurrentPosition();
+                      if (isPrepared && sp.getBoolean(VideoLibraryActivity.KEY_REMEMBER_POS, true) && playlist != null && currentIndex < playlist.size()) {
+                          int pos = getPlayerPos();
                           if (pos > 2000) sp.edit().putInt("pos_" + playlist.get(currentIndex), pos).apply();
                       }
                   } catch (Throwable ignored) {}
+              }
+
+              private void adjustVideoAspect() {
+                  if (textureView == null || rootFrame == null || videoWidth <= 0 || videoHeight <= 0) return;
+                  int vw = rootFrame.getWidth();
+                  int vh = rootFrame.getHeight();
+                  if (vw <= 0 || vh <= 0) return;
+                  float videoRatio = (float) videoWidth / (float) videoHeight;
+                  float viewRatio = (float) vw / (float) vh;
+                  int tw, th;
+                  if (videoRatio > viewRatio) {
+                      tw = vw;
+                      th = Math.round(vw / videoRatio);
+                  } else {
+                      th = vh;
+                      tw = Math.round(vh * videoRatio);
+                  }
+                  FrameLayout.LayoutParams lp = (FrameLayout.LayoutParams) textureView.getLayoutParams();
+                  if (lp == null || lp.width != tw || lp.height != th) {
+                      lp = new FrameLayout.LayoutParams(tw, th, Gravity.CENTER);
+                      textureView.setLayoutParams(lp);
+                  }
+              }
+
+              private TextView makePillBtn(String text, View.OnClickListener l) {
+                  TextView tv = new TextView(this);
+                  tv.setText(text);
+                  tv.setTextColor(Color.WHITE);
+                  tv.setTextSize(11.5f);
+                  tv.setTypeface(null, Typeface.BOLD);
+                  tv.setGravity(Gravity.CENTER);
+                  tv.setPadding(dp(8), dp(5), dp(8), dp(5));
+                  tv.setBackground(pill(Color.parseColor("#99111827"), 999));
+                  LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+                  lp.leftMargin = dp(4);
+                  tv.setLayoutParams(lp);
+                  tv.setOnClickListener(l);
+                  return tv;
+              }
+
+              private void showCodecWarning(String msg) {
+                  if (warningBanner != null) {
+                      rootFrame.removeView(warningBanner);
+                      warningBanner = null;
+                  }
+                  LinearLayout box = new LinearLayout(this);
+                  box.setOrientation(LinearLayout.VERTICAL);
+                  box.setPadding(dp(14), dp(12), dp(14), dp(12));
+                  box.setBackground(pill(Color.parseColor("#E6111827"), 12));
+                  box.setGravity(Gravity.CENTER_HORIZONTAL);
+
+                  TextView tv = new TextView(this);
+                  tv.setText(msg);
+                  tv.setTextColor(Color.WHITE);
+                  tv.setTextSize(12.5f);
+                  tv.setGravity(Gravity.CENTER);
+                  box.addView(tv);
+
+                  LinearLayout row = new LinearLayout(this);
+                  row.setOrientation(LinearLayout.HORIZONTAL);
+                  row.setGravity(Gravity.CENTER);
+                  LinearLayout.LayoutParams rlp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+                  rlp.topMargin = dp(10);
+                  row.setLayoutParams(rlp);
+
+                  TextView extBtn = new TextView(this);
+                  extBtn.setText("Buka di VLC / MX");
+                  extBtn.setTextColor(Color.WHITE);
+                  extBtn.setTextSize(12);
+                  extBtn.setTypeface(null, Typeface.BOLD);
+                  extBtn.setPadding(dp(14), dp(7), dp(14), dp(7));
+                  extBtn.setBackground(pill(Color.parseColor("#2563EB"), 8));
+                  extBtn.setOnClickListener(new View.OnClickListener() {
+                      @Override public void onClick(View v) { openExternalPlayer(); }
+                  });
+                  row.addView(extBtn);
+
+                  TextView closeBtn = new TextView(this);
+                  closeBtn.setText("Tutup");
+                  closeBtn.setTextColor(Color.parseColor("#D1D5DB"));
+                  closeBtn.setTextSize(12);
+                  closeBtn.setPadding(dp(14), dp(7), dp(14), dp(7));
+                  LinearLayout.LayoutParams clp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+                  clp.leftMargin = dp(8);
+                  closeBtn.setLayoutParams(clp);
+                  closeBtn.setBackground(pill(Color.parseColor("#374151"), 8));
+                  closeBtn.setOnClickListener(new View.OnClickListener() {
+                      @Override public void onClick(View v) {
+                          if (warningBanner != null) { rootFrame.removeView(warningBanner); warningBanner = null; }
+                      }
+                  });
+                  row.addView(closeBtn);
+                  box.addView(row);
+
+                  FrameLayout.LayoutParams lp = new FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT, Gravity.CENTER);
+                  lp.leftMargin = dp(20);
+                  lp.rightMargin = dp(20);
+                  warningBanner = box;
+                  rootFrame.addView(box, lp);
+              }
+
+              private void openExternalPlayer() {
+                  try {
+                      File f = new File(playlist.get(currentIndex));
+                      if (Build.VERSION.SDK_INT >= 24) {
+                          try {
+                              Method m = StrictMode.class.getMethod("disableDeathOnFileUriExposure");
+                              m.invoke(null);
+                          } catch (Throwable ignored) {}
+                      }
+                      Intent it = new Intent(Intent.ACTION_VIEW);
+                      it.setDataAndType(Uri.fromFile(f), "video/*");
+                      it.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION | Intent.FLAG_ACTIVITY_NEW_TASK);
+                      startActivity(Intent.createChooser(it, "Putar dengan..."));
+                  } catch (Throwable e) {
+                      Toast.makeText(this, "Tidak ada pemutar video eksternal ditemukan", Toast.LENGTH_SHORT).show();
+                  }
+              }
+
+              private void updateSubBtnLabel() {
+                  if (subBtn == null) return;
+                  if (activeSubIdx >= 0 && activeSubIdx < subTracks.size()) {
+                      subBtn.setText("Sub " + (activeSubIdx + 1));
+                      subBtn.setBackground(pill(Color.parseColor("#CC2563EB"), 999));
+                  } else {
+                      subBtn.setText("Sub");
+                      subBtn.setBackground(pill(Color.parseColor("#99111827"), 999));
+                  }
+              }
+
+              private void showSubtitleDialog() {
+                  final ArrayList<String> labels = new ArrayList<String>();
+                  labels.add(activeSubIdx == -1 ? "✓ Nonaktif" : "Nonaktif");
+                  for (int i = 0; i < subTracks.size(); i++) {
+                      SubTrack t = subTracks.get(i);
+                      String prefix = (i == activeSubIdx) ? "✓ " : "";
+                      labels.add(prefix + t.name + " (" + t.cues.size() + " baris)");
+                  }
+                  labels.add("📂 Pilih file .srt / .vtt / .ass");
+
+                  new AlertDialog.Builder(this)
+                          .setTitle("Subtitle")
+                          .setItems(labels.toArray(new String[0]), new DialogInterface.OnClickListener() {
+                              @Override public void onClick(DialogInterface d, int which) {
+                                  if (which == 0) {
+                                      activeSubIdx = -1;
+                                      lastCueIdx = -1;
+                                      if (subTv != null) subTv.setVisibility(View.GONE);
+                                      updateSubBtnLabel();
+                                      showGestureHud("Subtitle nonaktif");
+                                  } else if (which <= subTracks.size()) {
+                                      activeSubIdx = which - 1;
+                                      lastCueIdx = -1;
+                                      updateSubBtnLabel();
+                                      showGestureHud("Sub: " + subTracks.get(activeSubIdx).name);
+                                  } else {
+                                      Intent pick = new Intent(Intent.ACTION_GET_CONTENT);
+                                      pick.setType("*/*");
+                                      pick.addCategory(Intent.CATEGORY_OPENABLE);
+                                      try { startActivityForResult(Intent.createChooser(pick, "Pilih Subtitle"), REQ_PICK_SUB); }
+                                      catch (Throwable e) { Toast.makeText(VideoPlayerActivity.this, "Tidak bisa membuka pemilih file", Toast.LENGTH_SHORT).show(); }
+                                  }
+                                  resetAutoHide();
+                              }
+                          }).show();
+              }
+
+              @Override
+              protected void onActivityResult(int reqCode, int resCode, Intent data) {
+                  super.onActivityResult(reqCode, resCode, data);
+                  if (reqCode == REQ_PICK_SUB && resCode == RESULT_OK && data != null && data.getData() != null) {
+                      final Uri uri = data.getData();
+                      new Thread(new Runnable() {
+                          @Override public void run() {
+                              try {
+                                  String name = "Subtitle Luar";
+                                  try {
+                                      Cursor c = getContentResolver().query(uri, null, null, null, null);
+                                      if (c != null) {
+                                          if (c.moveToFirst()) {
+                                              int idx = c.getColumnIndex(OpenableColumns.DISPLAY_NAME);
+                                              if (idx >= 0) name = c.getString(idx);
+                                          }
+                                          c.close();
+                                      }
+                                  } catch (Throwable ignored) {}
+                                  InputStream is = getContentResolver().openInputStream(uri);
+                                  if (is == null) return;
+                                  BufferedReader br = new BufferedReader(new InputStreamReader(is, Charset.forName("UTF-8")));
+                                  StringBuilder sb = new StringBuilder();
+                                  String line;
+                                  while ((line = br.readLine()) != null) sb.append(line).append('\n');
+                                  br.close();
+                                  final ArrayList<SubCue> cues = parseTextSubtitle(sb.toString(), name.toLowerCase(Locale.US));
+                                  final String fname = name;
+                                  handler.post(new Runnable() {
+                                      @Override public void run() {
+                                          if (cues.isEmpty()) {
+                                              Toast.makeText(VideoPlayerActivity.this, "File subtitle kosong / format tidak didukung", Toast.LENGTH_SHORT).show();
+                                          } else {
+                                              subTracks.add(new SubTrack(fname, -1, "EXT", cues));
+                                              activeSubIdx = subTracks.size() - 1;
+                                              lastCueIdx = -1;
+                                              updateSubBtnLabel();
+                                              showGestureHud("Sub dimuat (" + cues.size() + " baris)");
+                                          }
+                                      }
+                                  });
+                              } catch (Throwable e) {
+                                  handler.post(new Runnable() {
+                                      @Override public void run() {
+                                          Toast.makeText(VideoPlayerActivity.this, "Gagal membaca subtitle", Toast.LENGTH_SHORT).show();
+                                      }
+                                  });
+                              }
+                          }
+                      }).start();
+                  }
               }
 
               @Override
@@ -2447,173 +2928,845 @@ jobs:
                   if (orient == 1) setRequestedOrientation(ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE);
                   else if (orient == 2) setRequestedOrientation(ActivityInfo.SCREEN_ORIENTATION_PORTRAIT);
 
+                  activeSpeed = sp.getFloat(VideoLibraryActivity.KEY_SPEED, 1.0f);
+
                   playlist = getIntent().getStringArrayListExtra("playlist");
                   currentIndex = getIntent().getIntExtra("index", 0);
                   if (playlist == null || playlist.isEmpty()) { finish(); return; }
 
-                  FrameLayout frame = new FrameLayout(this);
-                  frame.setBackgroundColor(Color.BLACK);
-
-                  videoView = new VideoView(this);
-                  FrameLayout.LayoutParams vlp = new FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT, Gravity.CENTER);
-                  frame.addView(videoView, vlp);
-
-                  final MediaController mc = new MediaController(this);
-                  mc.setAnchorView(videoView);
-                  videoView.setMediaController(mc);
-
-                  LinearLayout topBar = new LinearLayout(this);
-                  topBar.setOrientation(LinearLayout.HORIZONTAL);
-                  topBar.setBackgroundColor(Color.parseColor("#88000000"));
-                  topBar.setPadding(12, 8, 12, 8);
-                  topBar.setGravity(Gravity.CENTER_VERTICAL);
-
-                  Button btnBack = new Button(this);
-                  btnBack.setText("←");
-                  btnBack.setOnClickListener(new View.OnClickListener() { @Override public void onClick(View v) { if (!locked) finish(); } });
-                  topBar.addView(btnBack);
-
-                  Button btnBack10 = new Button(this);
-                  btnBack10.setText("-10s");
-                  btnBack10.setOnClickListener(new View.OnClickListener() {
-                      @Override public void onClick(View v) { if (!locked) videoView.seekTo(Math.max(0, videoView.getCurrentPosition() - 10000)); }
-                  });
-                  topBar.addView(btnBack10);
-
-                  Button btnFwd10 = new Button(this);
-                  btnFwd10.setText("+10s");
-                  btnFwd10.setOnClickListener(new View.OnClickListener() {
-                      @Override public void onClick(View v) { if (!locked) videoView.seekTo(videoView.getCurrentPosition() + 10000); }
-                  });
-                  topBar.addView(btnFwd10);
-
-                  Button btnRot = new Button(this);
-                  btnRot.setText("Rot");
-                  btnRot.setOnClickListener(new View.OnClickListener() {
-                      @Override public void onClick(View v) {
-                          if (locked) return;
-                          int cur = getResources().getConfiguration().orientation;
-                          setRequestedOrientation(cur == 1 ? ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE : ActivityInfo.SCREEN_ORIENTATION_PORTRAIT);
+                  rootFrame = new FrameLayout(this);
+                  rootFrame.setBackgroundColor(Color.BLACK);
+                  rootFrame.addOnLayoutChangeListener(new View.OnLayoutChangeListener() {
+                      @Override public void onLayoutChange(View v, int l, int t, int r, int b, int ol, int ot, int orr, int ob) {
+                          adjustVideoAspect();
                       }
                   });
-                  topBar.addView(btnRot);
 
-                  Button btnSpd = new Button(this);
-                  btnSpd.setText("Spd");
-                  btnSpd.setOnClickListener(new View.OnClickListener() {
+                  textureView = new TextureView(this);
+                  textureView.setSurfaceTextureListener(this);
+                  rootFrame.addView(textureView, new FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT, Gravity.CENTER));
+
+                  // Subtitle overlay (always visible even when controls auto-hide)
+                  subTv = new TextView(this);
+                  subTv.setTextColor(Color.WHITE);
+                  subTv.setTextSize(15.5f);
+                  subTv.setTypeface(null, Typeface.BOLD);
+                  subTv.setGravity(Gravity.CENTER);
+                  subTv.setPadding(dp(12), dp(5), dp(12), dp(5));
+                  subTv.setShadowLayer(4f, 0f, 1.5f, Color.BLACK);
+                  subTv.setBackground(pill(Color.parseColor("#88000000"), 6));
+                  subTv.setVisibility(View.GONE);
+                  FrameLayout.LayoutParams subLp = new FrameLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT, Gravity.BOTTOM | Gravity.CENTER_HORIZONTAL);
+                  subLp.bottomMargin = dp(68);
+                  subLp.leftMargin = dp(18);
+                  subLp.rightMargin = dp(18);
+                  rootFrame.addView(subTv, subLp);
+
+                  // Translucent overlay container (auto-hides on tap)
+                  FrameLayout overlay = new FrameLayout(this);
+                  controlsWrap = overlay;
+
+                  // Top translucent bar (compact pills so nothing clips on narrow 360dp screens)
+                  LinearLayout topBar = new LinearLayout(this);
+                  topBar.setOrientation(LinearLayout.HORIZONTAL);
+                  topBar.setGravity(Gravity.CENTER_VERTICAL);
+                  topBar.setPadding(dp(8), dp(8), dp(8), dp(12));
+                  topBar.setBackground(new GradientDrawable(GradientDrawable.Orientation.TOP_BOTTOM,
+                          new int[]{Color.parseColor("#D8000000"), Color.TRANSPARENT}));
+
+                  TextView backBtn = new TextView(this);
+                  backBtn.setText("←");
+                  backBtn.setTextColor(Color.WHITE);
+                  backBtn.setTextSize(22);
+                  backBtn.setPadding(dp(6), dp(2), dp(8), dp(2));
+                  backBtn.setOnClickListener(new View.OnClickListener() { @Override public void onClick(View v) { finish(); } });
+                  topBar.addView(backBtn);
+
+                  LinearLayout titleCol = new LinearLayout(this);
+                  titleCol.setOrientation(LinearLayout.VERTICAL);
+                  titleTv = new TextView(this);
+                  titleTv.setTextColor(Color.WHITE);
+                  titleTv.setTextSize(13.5f);
+                  titleTv.setTypeface(null, Typeface.BOLD);
+                  titleTv.setSingleLine(true);
+                  titleCol.addView(titleTv);
+
+                  hudTv = new TextView(this);
+                  hudTv.setTextColor(Color.parseColor("#D1D5DB"));
+                  hudTv.setTextSize(10.5f);
+                  titleCol.addView(hudTv);
+                  topBar.addView(titleCol, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+
+                  subBtn = makePillBtn("Sub", new View.OnClickListener() {
+                      @Override public void onClick(View v) { showSubtitleDialog(); }
+                  });
+                  topBar.addView(subBtn);
+
+                  if (playlist.size() > 1) {
+                      topBar.addView(makePillBtn("Ep", new View.OnClickListener() {
+                          @Override public void onClick(View v) {
+                              String[] names = new String[playlist.size()];
+                              for (int i = 0; i < playlist.size(); i++) names[i] = new File(playlist.get(i)).getName();
+                              new AlertDialog.Builder(VideoPlayerActivity.this)
+                                      .setTitle("Daftar Episode")
+                                      .setItems(names, new DialogInterface.OnClickListener() {
+                                          @Override public void onClick(DialogInterface d, int i) { currentIndex = i; loadCurrent(); }
+                                      }).show();
+                          }
+                      }));
+                  }
+
+                  topBar.addView(makePillBtn("↻", new View.OnClickListener() {
                       @Override public void onClick(View v) {
-                          if (locked || Build.VERSION.SDK_INT < 23 || activeMp == null) return;
+                          int cur = getResources().getConfiguration().orientation;
+                          setRequestedOrientation(cur == 1 ? ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE : ActivityInfo.SCREEN_ORIENTATION_PORTRAIT);
+                          resetAutoHide();
+                      }
+                  }));
+
+                  speedBtn = makePillBtn(formatSpeed(activeSpeed), new View.OnClickListener() {
+                      @Override public void onClick(View v) {
+                          if (Build.VERSION.SDK_INT < 23 || mp == null || !isPrepared) {
+                              Toast.makeText(VideoPlayerActivity.this, "Ubah kecepatan tersedia di Android 6+", Toast.LENGTH_SHORT).show();
+                              return;
+                          }
                           final float[] vals = new float[]{0.75f, 1.0f, 1.25f, 1.5f, 2.0f};
                           new AlertDialog.Builder(VideoPlayerActivity.this)
                                   .setTitle("Kecepatan Putar")
                                   .setItems(new String[]{"0.75x", "1.0x", "1.25x", "1.5x", "2.0x"}, new DialogInterface.OnClickListener() {
                                       @Override public void onClick(DialogInterface d, int i) {
                                           try {
-                                              activeMp.setPlaybackParams(activeMp.getPlaybackParams().setSpeed(vals[i]));
-                                              Toast.makeText(VideoPlayerActivity.this, vals[i] + "x", Toast.LENGTH_SHORT).show();
+                                              activeSpeed = vals[i];
+                                              sp.edit().putFloat(VideoLibraryActivity.KEY_SPEED, activeSpeed).apply();
+                                              mp.setPlaybackParams(mp.getPlaybackParams().setSpeed(activeSpeed));
+                                              speedBtn.setText(formatSpeed(activeSpeed));
+                                              showGestureHud("Kecepatan " + formatSpeed(activeSpeed));
                                           } catch (Throwable ignored) {}
                                       }
                                   }).show();
                       }
                   });
-                  topBar.addView(btnSpd);
+                  topBar.addView(speedBtn);
 
-                  final Button btnLock = new Button(this);
-                  btnLock.setText("Lock");
-                  btnLock.setOnClickListener(new View.OnClickListener() {
+                  topBar.addView(makePillBtn("🔒", new View.OnClickListener() {
                       @Override public void onClick(View v) {
-                          locked = !locked;
-                          btnLock.setText(locked ? "Unlock" : "Lock");
-                          Toast.makeText(VideoPlayerActivity.this, locked ? "Layar terkunci" : "Layar terbuka", Toast.LENGTH_SHORT).show();
+                          locked = true;
+                          controlsWrap.setVisibility(View.GONE);
+                          updateSubMargin();
+                          lockFab.setVisibility(View.VISIBLE);
+                          showGestureHud("Layar Terkunci");
+                      }
+                  }));
+                  overlay.addView(topBar, new FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT, Gravity.TOP));
+
+                  // Center playback controls (-10s, Play/Pause, +10s)
+                  LinearLayout center = new LinearLayout(this);
+                  center.setOrientation(LinearLayout.HORIZONTAL);
+                  center.setGravity(Gravity.CENTER);
+
+                  TextView bBack10 = new TextView(this);
+                  bBack10.setText("↺ 10");
+                  bBack10.setTextColor(Color.WHITE);
+                  bBack10.setTextSize(14.5f);
+                  bBack10.setTypeface(null, Typeface.BOLD);
+                  bBack10.setGravity(Gravity.CENTER);
+                  bBack10.setBackground(pill(Color.parseColor("#99000000"), 999));
+                  bBack10.setOnClickListener(new View.OnClickListener() {
+                      @Override public void onClick(View v) {
+                          int t = Math.max(0, getPlayerPos() - 10000);
+                          seekPlayer(t);
+                          showGestureHud("-10s  •  " + fmtTime(t));
+                          resetAutoHide();
                       }
                   });
-                  topBar.addView(btnLock);
+                  LinearLayout.LayoutParams clp1 = new LinearLayout.LayoutParams(dp(56), dp(56));
+                  clp1.rightMargin = dp(24);
+                  center.addView(bBack10, clp1);
 
-                  hudText = new TextView(this);
-                  hudText.setTextColor(Color.WHITE);
-                  hudText.setTextSize(12);
-                  hudText.setPadding(12, 0, 8, 0);
-                  topBar.addView(hudText);
+                  playBtn = new TextView(this);
+                  playBtn.setText("❚❚");
+                  playBtn.setTextColor(Color.WHITE);
+                  playBtn.setTextSize(26);
+                  playBtn.setGravity(Gravity.CENTER);
+                  playBtn.setBackground(pill(Color.parseColor("#CC2196F3"), 999));
+                  playBtn.setOnClickListener(new View.OnClickListener() {
+                      @Override public void onClick(View v) {
+                          if (!isPrepared || mp == null) return;
+                          if (isPlayerPlaying()) { mp.pause(); playBtn.setText("▶"); }
+                          else { mp.start(); playBtn.setText("❚❚"); resetAutoHide(); }
+                      }
+                  });
+                  center.addView(playBtn, new LinearLayout.LayoutParams(dp(68), dp(68)));
 
-                  frame.addView(topBar, new FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT, Gravity.TOP));
-                  setContentView(frame);
+                  TextView bFwd10 = new TextView(this);
+                  bFwd10.setText("10 ↻");
+                  bFwd10.setTextColor(Color.WHITE);
+                  bFwd10.setTextSize(14.5f);
+                  bFwd10.setTypeface(null, Typeface.BOLD);
+                  bFwd10.setGravity(Gravity.CENTER);
+                  bFwd10.setBackground(pill(Color.parseColor("#99000000"), 999));
+                  bFwd10.setOnClickListener(new View.OnClickListener() {
+                      @Override public void onClick(View v) {
+                          int t = getPlayerPos() + 10000;
+                          seekPlayer(t);
+                          showGestureHud("+10s  •  " + fmtTime(t));
+                          resetAutoHide();
+                      }
+                  });
+                  LinearLayout.LayoutParams clp2 = new LinearLayout.LayoutParams(dp(56), dp(56));
+                  clp2.leftMargin = dp(24);
+                  center.addView(bFwd10, clp2);
+                  overlay.addView(center, new FrameLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT, Gravity.CENTER));
 
-                  videoView.setOnTouchListener(new View.OnTouchListener() {
+                  // Bottom sleek seekbar + time
+                  LinearLayout bot = new LinearLayout(this);
+                  bot.setOrientation(LinearLayout.HORIZONTAL);
+                  bot.setGravity(Gravity.CENTER_VERTICAL);
+                  bot.setPadding(dp(14), dp(14), dp(14), dp(14));
+                  bot.setBackground(new GradientDrawable(GradientDrawable.Orientation.BOTTOM_TOP,
+                          new int[]{Color.parseColor("#D8000000"), Color.TRANSPARENT}));
+
+                  curTv = new TextView(this);
+                  curTv.setText("00:00");
+                  curTv.setTextColor(Color.WHITE);
+                  curTv.setTextSize(11.5f);
+                  bot.addView(curTv);
+
+                  seekBar = new SeekBar(this);
+                  seekBar.setOnSeekBarChangeListener(new SeekBar.OnSeekBarChangeListener() {
+                      @Override public void onProgressChanged(SeekBar sb, int progress, boolean fromUser) {
+                          if (fromUser) curTv.setText(fmtTime(progress));
+                      }
+                      @Override public void onStartTrackingTouch(SeekBar sb) { isDragging = true; handler.removeCallbacks(autoHide); }
+                      @Override public void onStopTrackingTouch(SeekBar sb) {
+                          isDragging = false;
+                          seekPlayer(sb.getProgress());
+                          resetAutoHide();
+                      }
+                  });
+                  LinearLayout.LayoutParams sblp = new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f);
+                  sblp.leftMargin = dp(8);
+                  sblp.rightMargin = dp(8);
+                  bot.addView(seekBar, sblp);
+
+                  totTv = new TextView(this);
+                  totTv.setText("00:00");
+                  totTv.setTextColor(Color.WHITE);
+                  totTv.setTextSize(11.5f);
+                  bot.addView(totTv);
+                  overlay.addView(bot, new FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT, Gravity.BOTTOM));
+
+                  rootFrame.addView(overlay, new FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
+
+                  // Floating gesture HUD pill
+                  gestureHud = new TextView(this);
+                  gestureHud.setTextColor(Color.WHITE);
+                  gestureHud.setTextSize(13.5f);
+                  gestureHud.setTypeface(null, Typeface.BOLD);
+                  gestureHud.setPadding(dp(16), dp(8), dp(16), dp(8));
+                  gestureHud.setBackground(pill(Color.parseColor("#DD111827"), 12));
+                  gestureHud.setVisibility(View.GONE);
+                  FrameLayout.LayoutParams ghlp = new FrameLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT, Gravity.TOP | Gravity.CENTER_HORIZONTAL);
+                  ghlp.topMargin = dp(64);
+                  rootFrame.addView(gestureHud, ghlp);
+
+                  // Floating unlock button when locked
+                  lockFab = new TextView(this);
+                  lockFab.setText("🔓  Buka Kunci");
+                  lockFab.setTextColor(Color.WHITE);
+                  lockFab.setTextSize(12.5f);
+                  lockFab.setTypeface(null, Typeface.BOLD);
+                  lockFab.setPadding(dp(14), dp(8), dp(14), dp(8));
+                  lockFab.setBackground(pill(Color.parseColor("#DD111827"), 999));
+                  lockFab.setVisibility(View.GONE);
+                  lockFab.setOnClickListener(new View.OnClickListener() {
+                      @Override public void onClick(View v) {
+                          locked = false;
+                          lockFab.setVisibility(View.GONE);
+                          controlsVisible = true;
+                          controlsWrap.setVisibility(View.VISIBLE);
+                          updateSubMargin();
+                          resetAutoHide();
+                      }
+                  });
+                  FrameLayout.LayoutParams lflp = new FrameLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT, Gravity.TOP | Gravity.START);
+                  lflp.topMargin = dp(18);
+                  lflp.leftMargin = dp(16);
+                  rootFrame.addView(lockFab, lflp);
+
+                  setContentView(rootFrame);
+
+                  textureView.setOnTouchListener(new View.OnTouchListener() {
                       @Override public boolean onTouch(View v, MotionEvent ev) {
-                          if (locked) return true;
-                          if (!sp.getBoolean(VideoLibraryActivity.KEY_GESTURES, true)) return false;
+                          if (locked) {
+                              lockFab.setVisibility(View.VISIBLE);
+                              return true;
+                          }
                           if (ev.getAction() == MotionEvent.ACTION_DOWN) {
                               startX = ev.getX();
                               startY = ev.getY();
                           } else if (ev.getAction() == MotionEvent.ACTION_UP) {
+                              float dx = ev.getX() - startX;
                               float dy = startY - ev.getY();
                               float w = v.getWidth();
-                              if (Math.abs(dy) > 80) {
+                              if (Math.abs(dy) > 90 && sp.getBoolean(VideoLibraryActivity.KEY_GESTURES, true)) {
                                   if (startX < w / 2f) {
                                       WindowManager.LayoutParams lp = getWindow().getAttributes();
                                       float br = lp.screenBrightness < 0 ? 0.5f : lp.screenBrightness;
                                       br = Math.max(0.05f, Math.min(1.0f, br + (dy > 0 ? 0.15f : -0.15f)));
                                       lp.screenBrightness = br;
                                       getWindow().setAttributes(lp);
-                                      Toast.makeText(VideoPlayerActivity.this, "Kecerahan " + (int)(br * 100) + "%", Toast.LENGTH_SHORT).show();
+                                      showGestureHud("Kecerahan " + (int)(br * 100) + "%");
                                   } else {
                                       AudioManager am = (AudioManager) getSystemService(Context.AUDIO_SERVICE);
                                       if (am != null) {
-                                          am.adjustStreamVolume(AudioManager.STREAM_MUSIC, dy > 0 ? AudioManager.ADJUST_RAISE : AudioManager.ADJUST_LOWER, AudioManager.FLAG_SHOW_UI);
+                                          am.adjustStreamVolume(AudioManager.STREAM_MUSIC, dy > 0 ? AudioManager.ADJUST_RAISE : AudioManager.ADJUST_LOWER, 0);
+                                          int cur = am.getStreamVolume(AudioManager.STREAM_MUSIC);
+                                          int max = am.getStreamMaxVolume(AudioManager.STREAM_MUSIC);
+                                          showGestureHud("Volume " + (max > 0 ? (cur * 100) / max : 0) + "%");
                                       }
                                   }
+                              } else if (Math.abs(dx) < 25 && Math.abs(dy) < 25) {
+                                  controlsVisible = !controlsVisible;
+                                  controlsWrap.setVisibility(controlsVisible ? View.VISIBLE : View.GONE);
+                                  updateSubMargin();
+                                  if (controlsVisible) resetAutoHide();
                               }
                           }
-                          return false;
+                          return true;
                       }
                   });
 
-                  videoView.setOnPreparedListener(new MediaPlayer.OnPreparedListener() {
-                      @Override public void onPrepared(MediaPlayer mp) {
-                          activeMp = mp;
-                          if (Build.VERSION.SDK_INT >= 23) {
-                              try {
-                                  float spd = sp.getFloat(VideoLibraryActivity.KEY_SPEED, 1.0f);
-                                  if (spd != 1.0f) mp.setPlaybackParams(mp.getPlaybackParams().setSpeed(spd));
-                              } catch (Throwable ignored) {}
-                          }
-                          if (sp.getBoolean(VideoLibraryActivity.KEY_REMEMBER_POS, true)) {
-                              int saved = sp.getInt("pos_" + playlist.get(currentIndex), 0);
-                              if (saved > 2000) videoView.seekTo(saved);
-                          }
-                          videoView.start();
-                      }
-                  });
+                  handler.post(tick);
+              }
 
-                  videoView.setOnCompletionListener(new MediaPlayer.OnCompletionListener() {
-                      @Override public void onCompletion(MediaPlayer mp) {
-                          sp.edit().remove("pos_" + playlist.get(currentIndex)).apply();
-                          if (sp.getBoolean(VideoLibraryActivity.KEY_AUTO_NEXT, true) && currentIndex + 1 < playlist.size()) {
-                              currentIndex++;
-                              loadCurrent();
-                          }
-                      }
-                  });
+              private String formatSpeed(float s) {
+                  if (Math.abs(s - Math.round(s)) < 0.01f) return Math.round(s) + "x";
+                  return String.format(Locale.US, "%.2gx", s);
+              }
 
+              @Override
+              public void onSurfaceTextureAvailable(SurfaceTexture st, int w, int h) {
+                  videoSurface = new Surface(st);
                   loadCurrent();
-                  handler.post(hudTick);
+              }
+
+              @Override
+              public void onSurfaceTextureSizeChanged(SurfaceTexture st, int w, int h) {
+                  adjustVideoAspect();
+              }
+
+              @Override
+              public boolean onSurfaceTextureDestroyed(SurfaceTexture st) {
+                  releasePlayer();
+                  if (videoSurface != null) { videoSurface.release(); videoSurface = null; }
+                  return true;
+              }
+
+              @Override
+              public void onSurfaceTextureUpdated(SurfaceTexture st) {
+                  videoRendered = true;
+              }
+
+              private void releasePlayer() {
+                  handler.removeCallbacks(blackScreenCheck);
+                  isPrepared = false;
+                  videoRendered = false;
+                  if (mp != null) {
+                      try { mp.stop(); } catch (Throwable ignored) {}
+                      try { mp.reset(); } catch (Throwable ignored) {}
+                      try { mp.release(); } catch (Throwable ignored) {}
+                      mp = null;
+                  }
               }
 
               private void loadCurrent() {
-                  File f = new File(playlist.get(currentIndex));
-                  videoView.setVideoURI(Uri.fromFile(f));
-                  Toast.makeText(this, f.getName(), Toast.LENGTH_SHORT).show();
+                  if (playlist == null || currentIndex < 0 || currentIndex >= playlist.size()) return;
+                  if (warningBanner != null) { rootFrame.removeView(warningBanner); warningBanner = null; }
+                  codecWarningShown = false;
+                  videoWidth = 0;
+                  videoHeight = 0;
+                  videoRendered = false;
+                  lastCueIdx = -1;
+                  subTracks.clear();
+                  activeSubIdx = -1;
+                  updateSubBtnLabel();
+                  if (subTv != null) subTv.setVisibility(View.GONE);
+
+                  final File f = new File(playlist.get(currentIndex));
+                  titleTv.setText(f.getName());
+                  scanSubtitlesAsync(f);
+
+                  if (videoSurface == null) return;
+                  releasePlayer();
+                  try {
+                      mp = new MediaPlayer();
+                      mp.setSurface(videoSurface);
+                      mp.setAudioStreamType(AudioManager.STREAM_MUSIC);
+                      mp.setScreenOnWhilePlaying(true);
+                      mp.setDataSource(f.getAbsolutePath());
+
+                      mp.setOnVideoSizeChangedListener(new MediaPlayer.OnVideoSizeChangedListener() {
+                          @Override public void onVideoSizeChanged(MediaPlayer mediaPlayer, int w, int h) {
+                              if (w > 0 && h > 0) {
+                                  videoWidth = w;
+                                  videoHeight = h;
+                                  adjustVideoAspect();
+                              }
+                          }
+                      });
+
+                      mp.setOnInfoListener(new MediaPlayer.OnInfoListener() {
+                          @Override public boolean onInfo(MediaPlayer mediaPlayer, int what, int extra) {
+                              if (what == MediaPlayer.MEDIA_INFO_VIDEO_RENDERING_START) {
+                                  videoRendered = true;
+                              }
+                              return false;
+                          }
+                      });
+
+                      mp.setOnErrorListener(new MediaPlayer.OnErrorListener() {
+                          @Override public boolean onError(MediaPlayer mediaPlayer, int what, int extra) {
+                              isPrepared = false;
+                              codecWarningShown = true;
+                              showCodecWarning("Video tidak bisa diputar decoder bawaan HP (kode " + what + "/" + extra + "). Coba buka dengan VLC atau MX Player.");
+                              return true;
+                          }
+                      });
+
+                      mp.setOnPreparedListener(new MediaPlayer.OnPreparedListener() {
+                          @Override public void onPrepared(MediaPlayer mediaPlayer) {
+                              isPrepared = true;
+                              videoWidth = mediaPlayer.getVideoWidth();
+                              videoHeight = mediaPlayer.getVideoHeight();
+                              adjustVideoAspect();
+
+                              if (Build.VERSION.SDK_INT >= 23 && Math.abs(activeSpeed - 1.0f) > 0.01f) {
+                                  try { mediaPlayer.setPlaybackParams(mediaPlayer.getPlaybackParams().setSpeed(activeSpeed)); }
+                                  catch (Throwable ignored) {}
+                              }
+                              if (sp.getBoolean(VideoLibraryActivity.KEY_REMEMBER_POS, true)) {
+                                  int saved = sp.getInt("pos_" + f.getAbsolutePath(), 0);
+                                  if (saved > 2000) seekPlayer(saved);
+                              }
+                              mediaPlayer.start();
+                              playBtn.setText("❚❚");
+                              resetAutoHide();
+                              handler.removeCallbacks(blackScreenCheck);
+                              handler.postDelayed(blackScreenCheck, 2600);
+                          }
+                      });
+
+                      mp.setOnCompletionListener(new MediaPlayer.OnCompletionListener() {
+                          @Override public void onCompletion(MediaPlayer mediaPlayer) {
+                              sp.edit().remove("pos_" + f.getAbsolutePath()).apply();
+                              if (sp.getBoolean(VideoLibraryActivity.KEY_AUTO_NEXT, true) && currentIndex + 1 < playlist.size()) {
+                                  currentIndex++;
+                                  loadCurrent();
+                              }
+                          }
+                      });
+
+                      mp.prepareAsync();
+                  } catch (Throwable e) {
+                      codecWarningShown = true;
+                      showCodecWarning("Gagal membuka file video. Coba buka di VLC / MX Player.");
+                  }
               }
 
-              @Override
-              protected void onPause() {
+              // ==================== LIGHTWEIGHT SUBTITLE ENGINE (SRT / VTT / ASS / MKV EBML) ====================
+
+              private void scanSubtitlesAsync(final File videoFile) {
+                  final int token = ++scanToken;
+                  new Thread(new Runnable() {
+                      @Override public void run() {
+                          final ArrayList<SubTrack> found = new ArrayList<SubTrack>();
+                          // 1) Check external .srt / .vtt / .ass with matching basename in same folder
+                          try {
+                              File parent = videoFile.getParentFile();
+                              String base = stripExt(videoFile.getName()).toLowerCase(Locale.US);
+                              if (parent != null && parent.isDirectory()) {
+                                  File[] sibs = parent.listFiles();
+                                  if (sibs != null) {
+                                      for (File s : sibs) {
+                                          if (!s.isFile()) continue;
+                                          String ln = s.getName().toLowerCase(Locale.US);
+                                          if (!(ln.endsWith(".srt") || ln.endsWith(".vtt") || ln.endsWith(".ass") || ln.endsWith(".ssa"))) continue;
+                                          String sb = stripExt(s.getName()).toLowerCase(Locale.US);
+                                          if (sb.equals(base) || sb.startsWith(base + ".") || sb.startsWith(base + "_")) {
+                                              String raw = readTextFile(s, 2 * 1024 * 1024);
+                                              ArrayList<SubCue> cues = parseTextSubtitle(raw, ln);
+                                              if (!cues.isEmpty()) found.add(new SubTrack(s.getName(), -1, "EXT", cues));
+                                          }
+                                      }
+                                  }
+                              }
+                          } catch (Throwable ignored) {}
+
+                          // 2) Scan embedded MKV (EBML/Matroska) text subtitles
+                          try {
+                              ArrayList<SubTrack> mkv = extractMkvSubtitles(videoFile, token);
+                              found.addAll(mkv);
+                          } catch (Throwable ignored) {}
+
+                          if (token != scanToken || isDestroyed) return;
+                          handler.post(new Runnable() {
+                              @Override public void run() {
+                                  if (token != scanToken || isDestroyed) return;
+                                  subTracks.clear();
+                                  subTracks.addAll(found);
+                                  if (!subTracks.isEmpty()) {
+                                      int pick = 0;
+                                      for (int i = 0; i < subTracks.size(); i++) {
+                                          String nm = subTracks.get(i).name.toLowerCase(Locale.US);
+                                          if (nm.contains("ind") || nm.contains("bahasa") || nm.contains(".id.")) { pick = i; break; }
+                                      }
+                                      activeSubIdx = pick;
+                                      lastCueIdx = -1;
+                                      updateSubBtnLabel();
+                                      showGestureHud("Sub aktif: " + subTracks.get(pick).name + " (" + subTracks.get(pick).cues.size() + ")");
+                                  } else {
+                                      updateSubBtnLabel();
+                                  }
+                              }
+                          });
+                      }
+                  }).start();
+              }
+
+              private String stripExt(String name) {
+                  int d = name.lastIndexOf('.');
+                  return d > 0 ? name.substring(0, d) : name;
+              }
+
+              private String readTextFile(File f, int maxBytes) throws Exception {
+                  long len = Math.min(f.length(), maxBytes);
+                  RandomAccessFile raf = new RandomAccessFile(f, "r");
+                  byte[] buf = new byte[(int) len];
+                  raf.readFully(buf);
+                  raf.close();
+                  return new String(buf, Charset.forName("UTF-8"));
+              }
+
+              private int parseTs(String h, String m, String s, String ms) {
+                  int hi = Integer.parseInt(h);
+                  int mi = Integer.parseInt(m);
+                  int si = Integer.parseInt(s);
+                  int msi = ms.length() == 2 ? Integer.parseInt(ms) * 10 : Integer.parseInt(ms);
+                  return ((hi * 3600 + mi * 60 + si) * 1000) + msi;
+              }
+
+              private String cleanSubText(String raw, boolean isAss) {
+                  if (raw == null) return "";
+                  String s = raw;
+                  if (isAss) {
+                      // Strip ASS Dialogue leading 8 or 9 commas if full Dialogue line
+                      if (s.startsWith("Dialogue:")) {
+                          int c = 0, idx = 0;
+                          while (c < 9 && idx < s.length()) { if (s.charAt(idx) == ',') c++; idx++; }
+                          if (c >= 9) s = s.substring(idx);
+                      }
+                      s = s.replaceAll("\\{[^}]*\\}", "");
+                      s = s.replace("\\N", "\n").replace("\\n", "\n").replace("\\h", " ");
+                  }
+                  s = s.replaceAll("<[^>]+>", "");
+                  return s.trim();
+              }
+
+              private ArrayList<SubCue> parseTextSubtitle(String raw, String lowerName) {
+                  ArrayList<SubCue> out = new ArrayList<SubCue>();
+                  if (raw == null || raw.length() == 0) return out;
+                  if (lowerName.endsWith(".ass") || lowerName.endsWith(".ssa") || raw.contains("Dialogue:")) {
+                      Pattern p = Pattern.compile("^Dialogue:\\s*\\d+,(\\d+):(\\d{2}):(\\d{2})\\.(\\d{2}),(\\d+):(\\d{2}):(\\d{2})\\.(\\d{2}),[^,]*,[^,]*,[^,]*,[^,]*,[^,]*,[^,]*,(.*)$", Pattern.MULTILINE);
+                      Matcher m = p.matcher(raw);
+                      while (m.find() && out.size() < 20000) {
+                          int st = parseTs(m.group(1), m.group(2), m.group(3), m.group(4));
+                          int en = parseTs(m.group(5), m.group(6), m.group(7), m.group(8));
+                          String tx = cleanSubText(m.group(9), true);
+                          if (tx.length() > 0 && en > st) out.add(new SubCue(st, en, tx));
+                      }
+                  } else {
+                      String norm = raw.replace("\r", "");
+                      String[] blocks = norm.split("\n\n+");
+                      Pattern p = Pattern.compile("(?:(\\d{1,2}):)?(\\d{2}):(\\d{2})[,.](\\d{3})\\s*-->\\s*(?:(\\d{1,2}):)?(\\d{2}):(\\d{2})[,.](\\d{3})");
+                      for (String b : blocks) {
+                          String[] lines = b.split("\n");
+                          for (int i = 0; i < lines.length; i++) {
+                              Matcher m = p.matcher(lines[i]);
+                              if (m.find()) {
+                                  String h1 = m.group(1) == null ? "0" : m.group(1);
+                                  String h2 = m.group(5) == null ? "0" : m.group(5);
+                                  int st = parseTs(h1, m.group(2), m.group(3), m.group(4));
+                                  int en = parseTs(h2, m.group(6), m.group(7), m.group(8));
+                                  StringBuilder tb = new StringBuilder();
+                                  for (int j = i + 1; j < lines.length; j++) {
+                                      if (tb.length() > 0) tb.append('\n');
+                                      tb.append(lines[j]);
+                                  }
+                                  String tx = cleanSubText(tb.toString(), false);
+                                  if (tx.length() > 0 && en > st) out.add(new SubCue(st, en, tx));
+                                  break;
+                              }
+                          }
+                          if (out.size() >= 20000) break;
+                      }
+                  }
+                  Collections.sort(out, new Comparator<SubCue>() {
+                      @Override public int compare(SubCue a, SubCue b) { return a.startMs - b.startMs; }
+                  });
+                  return out;
+              }
+
+              // Minimal EBML reader for MKV embedded text subtitles (low RAM, chunked)
+              private static class Vint {
+                  final long value;
+                  final int len;
+                  Vint(long v, int l) { value = v; len = l; }
+              }
+
+              private Vint readVint(byte[] b, int pos, int end, boolean maskLenBit) {
+                  if (pos >= end) return null;
+                  int first = b[pos] & 0xFF;
+                  if (first == 0) return null;
+                  int len = 1;
+                  int mask = 0x80;
+                  while (len <= 8 && (first & mask) == 0) { mask >>= 1; len++; }
+                  if (len > 8 || pos + len > end) return null;
+                  long val = maskLenBit ? (first & (mask - 1)) : first;
+                  for (int i = 1; i < len; i++) val = (val << 8) | (b[pos + i] & 0xFF);
+                  return new Vint(val, len);
+              }
+
+              private long readUint(byte[] b, int pos, int len) {
+                  long v = 0;
+                  for (int i = 0; i < len; i++) v = (v << 8) | (b[pos + i] & 0xFF);
+                  return v;
+              }
+
+              private int readSigned16(byte[] b, int pos) {
+                  int v = ((b[pos] & 0xFF) << 8) | (b[pos + 1] & 0xFF);
+                  return (v >= 0x8000) ? (v - 0x10000) : v;
+              }
+
+              private String readUtf8(byte[] b, int pos, int len) {
+                  return new String(b, pos, len, Charset.forName("UTF-8"));
+              }
+
+              private ArrayList<SubTrack> extractMkvSubtitles(File file, int token) {
+                  ArrayList<SubTrack> result = new ArrayList<SubTrack>();
+                  if (!file.exists() || file.length() < 64) return result;
+                  RandomAccessFile raf = null;
+                  try {
+                      raf = new RandomAccessFile(file, "r");
+                      long fileSize = raf.length();
+                      byte[] magic = new byte[4];
+                      raf.readFully(magic);
+                      if (!((magic[0] & 0xFF) == 0x1A && (magic[1] & 0xFF) == 0x45 && (magic[2] & 0xFF) == 0xDF && (magic[3] & 0xFF) == 0xA3)) {
+                          return result; // Not MKV/EBML
+                      }
+
+                      // Read first 2MB to locate Segment Info (TimecodeScale) & Tracks
+                      int headLen = (int) Math.min(fileSize, 2 * 1024 * 1024);
+                      byte[] head = new byte[headLen];
+                      raf.seek(0);
+                      raf.readFully(head);
+
+                      long timecodeScale = 1000000L; // default 1ms in ns
+                      ArrayList<SubTrack> tracks = new ArrayList<SubTrack>();
+                      int pos = 0;
+                      // Skip EBML header
+                      Vint hId = readVint(head, pos, headLen, false);
+                      if (hId == null) return result;
+                      Vint hSz = readVint(head, pos + hId.len, headLen, true);
+                      if (hSz == null) return result;
+                      pos += hId.len + hSz.len + (int) hSz.value;
+
+                      // Enter Segment
+                      if (pos >= headLen) return result;
+                      Vint segId = readVint(head, pos, headLen, false);
+                      if (segId == null || segId.value != 0x18538067L) return result;
+                      Vint segSz = readVint(head, pos + segId.len, headLen, true);
+                      if (segSz == null) return result;
+                      long segDataStart = pos + segId.len + segSz.len;
+                      pos = (int) segDataStart;
+
+                      long firstClusterOff = -1;
+                      while (pos < headLen - 4) {
+                          Vint eid = readVint(head, pos, headLen, false);
+                          if (eid == null) break;
+                          Vint esz = readVint(head, pos + eid.len, headLen, true);
+                          if (esz == null) break;
+                          int ds = pos + eid.len + esz.len;
+                          long deLong = ds + esz.value;
+                          if (eid.value == 0x1F43B675L) { // First Cluster
+                              firstClusterOff = pos;
+                              break;
+                          }
+                          int de = (int) Math.min(headLen, deLong);
+                          if (eid.value == 0x1549A966L) { // Info
+                              int ip = ds;
+                              while (ip < de - 2) {
+                                  Vint iid = readVint(head, ip, de, false);
+                                  if (iid == null) break;
+                                  Vint isz = readVint(head, ip + iid.len, de, true);
+                                  if (isz == null) break;
+                                  int ids = ip + iid.len + isz.len;
+                                  if (iid.value == 0x2AD7B1L && ids + isz.value <= de) {
+                                      timecodeScale = readUint(head, ids, (int) isz.value);
+                                  }
+                                  ip = ids + (int) isz.value;
+                              }
+                          } else if (eid.value == 0x1654AE6BL) { // Tracks
+                              int tp = ds;
+                              while (tp < de - 2) {
+                                  Vint tid = readVint(head, tp, de, false);
+                                  if (tid == null) break;
+                                  Vint tsz = readVint(head, tp + tid.len, de, true);
+                                  if (tsz == null) break;
+                                  int tds = tp + tid.len + tsz.len;
+                                  int tde = (int) Math.min(de, tds + tsz.value);
+                                  if (tid.value == 0xAEL) { // TrackEntry
+                                      int trackNum = -1, trackType = -1;
+                                      String codecId = "", lang = "", name = "";
+                                      int cp = tds;
+                                      while (cp < tde - 2) {
+                                          Vint cid = readVint(head, cp, tde, false);
+                                          if (cid == null) break;
+                                          Vint csz = readVint(head, cp + cid.len, tde, true);
+                                          if (csz == null) break;
+                                          int cds = cp + cid.len + csz.len;
+                                          int cde = (int) Math.min(tde, cds + csz.value);
+                                          if (cid.value == 0xD7L) trackNum = (int) readUint(head, cds, cde - cds);
+                                          else if (cid.value == 0x83L) trackType = (int) readUint(head, cds, cde - cds);
+                                          else if (cid.value == 0x86L) codecId = readUtf8(head, cds, cde - cds).trim();
+                                          else if (cid.value == 0x22B59CL) lang = readUtf8(head, cds, cde - cds).trim();
+                                          else if (cid.value == 0x536EL) name = readUtf8(head, cds, cde - cds).trim();
+                                          cp = cde;
+                                      }
+                                      String cu = codecId.toUpperCase(Locale.US);
+                                      if (trackType == 0x11 && trackNum > 0 && (cu.startsWith("S_TEXT/UTF8") || cu.startsWith("S_TEXT/ASS") || cu.startsWith("S_TEXT/SSA") || cu.startsWith("S_TEXT/WEBVTT"))) {
+                                          String label = (name.length() > 0 ? name : (lang.length() > 0 ? lang.toUpperCase(Locale.US) : "Sub #" + trackNum));
+                                          tracks.add(new SubTrack(label, trackNum, cu, new ArrayList<SubCue>()));
+                                      }
+                                  }
+                                  tp = tde;
+                              }
+                          }
+                          pos = (int) Math.min(headLen, deLong);
+                      }
+
+                      if (tracks.isEmpty()) return result;
+
+                      // Scan clusters in chunks (skip huge video SimpleBlocks quickly by seeking!)
+                      long curOff = (firstClusterOff >= 0) ? firstClusterOff : segDataStart;
+                      long clusterTimeMs = 0;
+                      byte[] hdr = new byte[16];
+                      int maxScanCues = 0;
+                      while (curOff < fileSize - 8 && token == scanToken && !isDestroyed && maxScanCues < 40000) {
+                          raf.seek(curOff);
+                          int r = raf.read(hdr, 0, (int) Math.min(16, fileSize - curOff));
+                          if (r < 4) break;
+                          Vint id = readVint(hdr, 0, r, false);
+                          if (id == null) break;
+                          Vint sz = readVint(hdr, id.len, r, true);
+                          if (sz == null) break;
+                          long ds = curOff + id.len + sz.len;
+                          boolean unknownSz = (sz.value == 0xFFFFFFFFFFFFFFL || sz.value == 0x00FFFFFFFFFFFFFFL);
+                          long dataLen = unknownSz ? (fileSize - ds) : sz.value;
+
+                          if (id.value == 0x1F43B675L) { // Cluster: step inside
+                              curOff = ds;
+                              continue;
+                          } else if (id.value == 0xE7L && dataLen <= 8) { // Cluster Timecode
+                              byte[] tb = new byte[(int) dataLen];
+                              raf.seek(ds);
+                              raf.readFully(tb);
+                              clusterTimeMs = (readUint(tb, 0, (int) dataLen) * timecodeScale) / 1000000L;
+                              curOff = ds + dataLen;
+                          } else if (id.value == 0xA0L && dataLen < 512 * 1024) { // BlockGroup (subtitles usually live here)
+                              byte[] bg = new byte[(int) dataLen];
+                              raf.seek(ds);
+                              raf.readFully(bg);
+                              int bp = 0;
+                              long blkTime = -1;
+                              long blkDur = 2500;
+                              int blkTrack = -1;
+                              String blkText = null;
+                              while (bp < bg.length - 2) {
+                                  Vint bid = readVint(bg, bp, bg.length, false);
+                                  if (bid == null) break;
+                                  Vint bsz = readVint(bg, bp + bid.len, bg.length, true);
+                                  if (bsz == null) break;
+                                  int bds = bp + bid.len + bsz.len;
+                                  int bde = (int) Math.min(bg.length, bds + bsz.value);
+                                  if (bid.value == 0xA1L && bde - bds >= 4) { // Block
+                                      Vint tn = readVint(bg, bds, bde, true);
+                                      if (tn != null && bds + tn.len + 3 <= bde) {
+                                          blkTrack = (int) tn.value;
+                                          int rel = readSigned16(bg, bds + tn.len);
+                                          blkTime = clusterTimeMs + ((rel * timecodeScale) / 1000000L);
+                                          int pStart = bds + tn.len + 3;
+                                          if (pStart < bde) blkText = readUtf8(bg, pStart, bde - pStart);
+                                      }
+                                  } else if (bid.value == 0x9BL && bde - bds <= 8) { // BlockDuration
+                                      blkDur = (readUint(bg, bds, bde - bds) * timecodeScale) / 1000000L;
+                                  }
+                                  bp = bde;
+                              }
+                              if (blkTrack > 0 && blkText != null && blkTime >= 0) {
+                                  for (SubTrack st : tracks) {
+                                      if (st.trackNum == blkTrack && st.cues.size() < 20000) {
+                                          boolean isAss = st.codecId.contains("ASS") || st.codecId.contains("SSA");
+                                          String cleaned = cleanSubText(isAss ? stripMkvAssPrefix(blkText) : blkText, isAss);
+                                          if (cleaned.length() > 0) {
+                                              st.cues.add(new SubCue((int) blkTime, (int) (blkTime + Math.max(800, blkDur)), cleaned));
+                                              maxScanCues++;
+                                          }
+                                          break;
+                                      }
+                                  }
+                              }
+                              curOff = ds + dataLen;
+                          } else {
+                              // Skip video/audio SimpleBlocks & other elements without loading into RAM!
+                              if (dataLen <= 0 || ds + dataLen <= curOff) break;
+                              curOff = ds + dataLen;
+                          }
+                      }
+
+                      for (SubTrack st : tracks) {
+                          if (!st.cues.isEmpty()) {
+                              Collections.sort(st.cues, new Comparator<SubCue>() {
+                                  @Override public int compare(SubCue a, SubCue b) { return a.startMs - b.startMs; }
+                              });
+                              result.add(st);
+                          }
+                      }
+                  } catch (Throwable ignored) {
+                  } finally {
+                      if (raf != null) { try { raf.close(); } catch (Throwable ignored) {} }
+                  }
+                  return result;
+              }
+
+              private String stripMkvAssPrefix(String raw) {
+                  // MKV ASS block starts with: ReadOrder,Layer,Style,Name,MarginL,MarginR,MarginV,Effect,Text (8 commas)
+                  int c = 0, i = 0;
+                  while (c < 8 && i < raw.length()) { if (raw.charAt(i) == ',') c++; i++; }
+                  return c >= 8 ? raw.substring(i) : raw;
+              }
+
+              @Override protected void onPause() {
                   super.onPause();
                   savePos();
+                  try { if (mp != null && isPrepared && mp.isPlaying()) mp.pause(); } catch (Throwable ignored) {}
               }
 
-              @Override
-              protected void onDestroy() {
-                  handler.removeCallbacks(hudTick);
+              @Override protected void onDestroy() {
+                  isDestroyed = true;
+                  scanToken++;
+                  handler.removeCallbacksAndMessages(null);
+                  releasePlayer();
                   super.onDestroy();
               }
           }
@@ -2718,7 +3871,7 @@ jobs:
               mt = open(manifest, encoding="utf-8").read()
               if "VideoLibraryActivity" not in mt:
                   inject = """        <activity android:name="eu.kanade.tachiyomi.ui.video.VideoLibraryActivity" android:exported="false" />
-                  <activity android:name="eu.kanade.tachiyomi.ui.video.VideoPlayerActivity" android:exported="false" android:configChanges="orientation|screenSize|keyboardHidden" />
+                  <activity android:name="eu.kanade.tachiyomi.ui.video.VideoPlayerActivity" android:exported="false" android:hardwareAccelerated="true" android:theme="@android:style/Theme.Black.NoTitleBar.Fullscreen" android:configChanges="orientation|screenSize|keyboardHidden" />
               </application>"""
                   mt = mt.replace("</application>", inject, 1)
                   open(manifest, "w", encoding="utf-8").write(mt)
@@ -2961,16 +4114,68 @@ jobs:
                           }
                           bar.addView(bKomik, android.widget.LinearLayout.LayoutParams(0, android.view.ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
                           bar.addView(bVideo, android.widget.LinearLayout.LayoutParams(0, android.view.ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
+                          bar.setPadding(0, 8, 180, 8)
+                          bar.elevation = 8f
                           val blp = android.widget.FrameLayout.LayoutParams(
                               android.view.ViewGroup.LayoutParams.MATCH_PARENT,
                               android.view.ViewGroup.LayoutParams.WRAP_CONTENT,
-                              android.view.Gravity.TOP
+                              android.view.Gravity.BOTTOM
                           )
                           vg.addView(bar, blp)
                       }
                   } catch (_: Throwable) {}
           '''
                           txt = re.sub(r'(override fun onViewCreated\(view: View\)\s*\{)', inject_cat, txt, count=1)
+                          open(p, "w", encoding="utf-8").write(txt)
+                  elif fn == "LibraryController.kt":
+                      p = os.path.join(root, fn)
+                      txt = open(p, encoding="utf-8", errors="replace").read()
+                      if "library_komik_video_bar" not in txt:
+                          inject_lib_bar = r'''\1
+                  try {
+                      val ctx = view.context
+                      val vg = view as? android.view.ViewGroup
+                      if (vg != null && vg.findViewWithTag<android.view.View>("library_komik_video_bar") == null) {
+                          val bar = android.widget.LinearLayout(ctx).apply {
+                              tag = "library_komik_video_bar"
+                              orientation = android.widget.LinearLayout.HORIZONTAL
+                              setBackgroundColor(android.graphics.Color.WHITE)
+                              elevation = 12f
+                              setPadding(0, 10, 0, 10)
+                          }
+                          val bKomik = android.widget.TextView(ctx).apply {
+                              text = "KOMIK"
+                              gravity = android.view.Gravity.CENTER
+                              textSize = 13f
+                              setTypeface(null, android.graphics.Typeface.BOLD)
+                              setTextColor(android.graphics.Color.parseColor("#2196F3"))
+                              setPadding(0, 22, 0, 22)
+                          }
+                          val bVideo = android.widget.TextView(ctx).apply {
+                              text = "VIDEO"
+                              gravity = android.view.Gravity.CENTER
+                              textSize = 13f
+                              setTypeface(null, android.graphics.Typeface.BOLD)
+                              setTextColor(android.graphics.Color.parseColor("#6B7280"))
+                              setPadding(0, 22, 0, 22)
+                              setOnClickListener {
+                                  val it = android.content.Intent(ctx, eu.kanade.tachiyomi.ui.video.VideoLibraryActivity::class.java)
+                                  it.putExtra("favorites_only", true)
+                                  ctx.startActivity(it)
+                              }
+                          }
+                          bar.addView(bKomik, android.widget.LinearLayout.LayoutParams(0, android.view.ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
+                          bar.addView(bVideo, android.widget.LinearLayout.LayoutParams(0, android.view.ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
+                          val blp = android.widget.FrameLayout.LayoutParams(
+                              android.view.ViewGroup.LayoutParams.MATCH_PARENT,
+                              android.view.ViewGroup.LayoutParams.WRAP_CONTENT,
+                              android.view.Gravity.BOTTOM
+                          )
+                          vg.addView(bar, blp)
+                      }
+                  } catch (_: Throwable) {}
+          '''
+                          txt = re.sub(r'(override fun onViewCreated\(view: View\)\s*\{)', inject_lib_bar, txt, count=1)
                           open(p, "w", encoding="utf-8").write(txt)
                   elif fn == "MainActivity.kt":
                       p = os.path.join(root, fn)
