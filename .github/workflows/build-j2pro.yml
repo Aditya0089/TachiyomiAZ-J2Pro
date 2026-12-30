@@ -13,7 +13,7 @@ jobs:
         run: |
           git clone --depth 1 --branch v8.9.2-AZ https://github.com/az4521/TachiyomiAZ.git src
 
-      - name: Patch Lengkap - J2 Pro, Force Bahasa ID, Hapus Semua Item Dilingkari
+      - name: Patch Lengkap - J2 Pro, Force Bahasa ID, Bersih 100%
         run: |
           sed -i 's|abiFilters "armeabi-v7a", "arm64-v8a", "x86", "x86_64"|abiFilters "armeabi-v7a"|' src/app/build.gradle
           sed -i 's|buildConfigField "boolean", "INCLUDE_UPDATER", "true"|buildConfigField "boolean", "INCLUDE_UPDATER", "false"|g' src/app/build.gradle
@@ -48,6 +48,7 @@ jobs:
               "Enable source blacklist",
               "Installer",
               "Language",
+              "Extensions",
           ]
           target_lower = {t.lower() for t in target_texts}
           target_res_names = set()
@@ -64,6 +65,7 @@ jobs:
                   pass
           print("Matched string IDs:", sorted(target_res_names))
 
+          # Sembunyikan item Settings by R.string.* DAN hardcoded English title = "..."
           patched_count = 0
           for path in glob.glob('src/app/src/main/java/eu/kanade/tachiyomi/ui/setting/*.kt'):
               lines = open(path, encoding='utf-8').readlines()
@@ -71,18 +73,55 @@ jobs:
               changed = False
               for line in lines:
                   new_lines.append(line)
+                  matched = False
+                  # 1. Match R.string.<id>
                   for rname in target_res_names:
                       if f'R.string.{rname}' in line and ('titleRes' in line or 'title =' in line or 'title=' in line):
-                          indent = re.match(r'^(\s*)', line).group(1)
-                          new_lines.append(f'{indent}isVisible = false\n')
-                          patched_count += 1
-                          changed = True
-                          print(f"  HIDE {os.path.basename(path)}: R.string.{rname}")
+                          matched = True
+                          print(f"  HIDE-RES {os.path.basename(path)}: R.string.{rname}")
                           break
+                  # 2. Match hardcoded English literal title = "..."
+                  if not matched and ('title =' in line or 'title=' in line):
+                      ll = line.lower()
+                      for lit in target_lower:
+                          if f'"{lit}"' in ll:
+                              matched = True
+                              print(f"  HIDE-LIT {os.path.basename(path)}: {lit}")
+                              break
+                  if matched:
+                      indent = re.match(r'^(\s*)', line).group(1)
+                      new_lines.append(f'{indent}isVisible = false\n')
+                      patched_count += 1
+                      changed = True
               if changed:
                   open(path, 'w', encoding='utf-8').writelines(new_lines)
           print(f"Total Settings items hidden: {patched_count}")
 
+          # Sembunyikan Sinkronisasi (Tracking) & Jelajahi (Browse) di SettingsMainController.kt
+          smc = 'src/app/src/main/java/eu/kanade/tachiyomi/ui/setting/SettingsMainController.kt'
+          if os.path.exists(smc):
+              lines = open(smc, encoding='utf-8').readlines()
+              out = []
+              for i, line in enumerate(lines):
+                  out.append(line)
+                  if any(k in line for k in ['R.string.pref_category_tracking', 'R.string.browse', 'R.string.pref_category_browse', 'R.string.pref_category_sync']):
+                      indent = re.match(r'^(\s*)', line).group(1)
+                      out.append(f'{indent}isVisible = false\n')
+                      print("  HIDE-MAIN:", line.strip())
+              open(smc, 'w', encoding='utf-8').writelines(out)
+
+          # Sembunyikan header kategori kosong Ekstensi di SettingsAdvancedController.kt
+          sac = 'src/app/src/main/java/eu/kanade/tachiyomi/ui/setting/SettingsAdvancedController.kt'
+          if os.path.exists(sac):
+              txt = open(sac, encoding='utf-8').read()
+              txt = re.sub(
+                  r'(preferenceCategory\s*\{\s*titleRes\s*=\s*R\.string\.(?:label_extensions|pref_category_extensions))',
+                  r'\1\n            isVisible = false',
+                  txt
+              )
+              open(sac, 'w', encoding='utf-8').write(txt)
+
+          # Sembunyikan tab Browse / Extensions / Downloads / Tracking / Batch Add di menu XML
           for mpath in glob.glob('src/app/src/main/res/menu/*.xml'):
               mtxt = open(mpath, encoding='utf-8').read()
               morig = mtxt
@@ -98,6 +137,7 @@ jobs:
                   open(mpath, 'w', encoding='utf-8').write(mtxt)
                   print("Patched menu:", os.path.basename(mpath))
 
+          # Force Bahasa Indonesia
           in_map = {}
           for d in ['src/app/src/main/res/values-in', 'src/app/src/main/res/values-id']:
               for xp in glob.glob(os.path.join(d, 'strings*.xml')):
@@ -109,7 +149,6 @@ jobs:
                               in_map[n] = el
                   except Exception:
                       pass
-          print(f"Loaded {len(in_map)} Indonesian strings")
           if in_map:
               replaced = 0
               for xp in glob.glob('src/app/src/main/res/values/strings*.xml'):
@@ -131,8 +170,8 @@ jobs:
                               ch = True
                       if ch:
                           tr.write(xp, encoding='utf-8', xml_declaration=True)
-                  except Exception as e:
-                      print("Skip xml:", xp, e)
+                  except Exception:
+                      pass
               print(f"Replaced {replaced} default strings into Bahasa Indonesia!")
           PY
 
@@ -156,5 +195,5 @@ jobs:
 
       - uses: actions/upload-artifact@v4
         with:
-          name: TachiyomiAZ-v8.9.2-J2Pro-ID-Clean
+          name: TachiyomiAZ-v8.9.2-J2Pro-ID-Final
           path: src/app/build/outputs/apk/devApi21/release/*.apk
