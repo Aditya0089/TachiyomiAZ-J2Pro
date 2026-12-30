@@ -316,11 +316,27 @@ jobs:
                   }
               }
 
+              private static List<File> customSelectedFiles = new ArrayList<>();
+
+              public static void setCustomSelectedFiles(List<File> files) {
+                  customSelectedFiles = new ArrayList<>();
+                  if (files != null) {
+                      for (File f : files) {
+                          if (f != null && f.exists()) customSelectedFiles.add(f);
+                      }
+                  }
+              }
+
               private static List<File> listSharedFiles(Context ctx) {
                   List<File> files = new ArrayList<>();
-                  File root = new File(getSharePath(ctx));
-                  sharedRootCache = root.isDirectory() ? root : root.getParentFile();
-                  collectFiles(root, files, 0);
+                  if (!customSelectedFiles.isEmpty()) {
+                      sharedRootCache = customSelectedFiles.get(0).isDirectory() ? customSelectedFiles.get(0) : customSelectedFiles.get(0).getParentFile();
+                      for (File t : customSelectedFiles) collectFiles(t, files, 0);
+                  } else {
+                      File root = new File(getSharePath(ctx));
+                      sharedRootCache = root.isDirectory() ? root : root.getParentFile();
+                      collectFiles(root, files, 0);
+                  }
                   Collections.sort(files);
                   sharedFilesCache = files;
                   return files;
@@ -436,7 +452,7 @@ jobs:
                           if (line.toLowerCase().startsWith("range:")) range = line.substring(6).trim();
                       }
 
-                      if (path.equals("/api/list") || path.equals("/list")) {
+                      if (path.equals("/api/list") || path.equals("/list") || path.equals("/files") || path.equals("/manifest")) {
                           List<File> files = listSharedFiles(ctx);
                           JSONArray arr = new JSONArray();
                           File target = new File(getSharePath(ctx));
@@ -457,8 +473,14 @@ jobs:
                               o.put("url", "/download/" + i + "/" + URLEncoder.encode(f.getName(), "UTF-8").replace("+", "%20"));
                               arr.put(o);
                           }
-                          byte[] body = arr.toString().getBytes("UTF-8");
-                          out.write(("HTTP/1.1 200 OK\r\nContent-Type: application/json; charset=utf-8\r\nContent-Length: " + body.length + "\r\nConnection: close\r\n\r\n").getBytes("UTF-8"));
+                          JSONObject resp = new JSONObject();
+                          resp.put("ok", true);
+                          resp.put("app", "TachiyomiAZ");
+                          resp.put("mode", "all");
+                          resp.put("host", getLocalIpAddress() + ":" + activePort);
+                          resp.put("files", arr);
+                          byte[] body = resp.toString().getBytes("UTF-8");
+                          out.write(("HTTP/1.1 200 OK\r\nContent-Type: application/json; charset=utf-8\r\nAccess-Control-Allow-Origin: *\r\nContent-Length: " + body.length + "\r\nConnection: close\r\n\r\n").getBytes("UTF-8"));
                           out.write(body);
                           out.flush();
                       } else if (path.equals("/download-folder")) {
@@ -799,14 +821,67 @@ jobs:
                   }).start();
               }
 
+              private static String getFileCategory(String name) {
+                  String n = name == null ? "" : name.toLowerCase();
+                  if (n.endsWith(".mp4") || n.endsWith(".mkv") || n.endsWith(".webm") || n.endsWith(".avi") || n.endsWith(".3gp") || n.endsWith(".mov") || n.endsWith(".m4v")) return "Video";
+                  if (n.endsWith(".apk")) return "APK";
+                  if (n.endsWith(".jpg") || n.endsWith(".jpeg") || n.endsWith(".png") || n.endsWith(".webp") || n.endsWith(".gif") || n.endsWith(".bmp")) return "Gambar";
+                  if (n.endsWith(".mp3") || n.endsWith(".wav") || n.endsWith(".flac") || n.endsWith(".ogg") || n.endsWith(".m4a") || n.endsWith(".aac")) return "Musik";
+                  return "File & Dokumen";
+              }
+
+              private static int catColor(String cat) {
+                  if (cat.equals("Video")) return android.graphics.Color.parseColor("#2563EB");
+                  if (cat.equals("APK")) return android.graphics.Color.parseColor("#D97706");
+                  if (cat.equals("Gambar")) return android.graphics.Color.parseColor("#059669");
+                  if (cat.equals("Musik")) return android.graphics.Color.parseColor("#7C3AED");
+                  return android.graphics.Color.parseColor("#475569");
+              }
+
+              private static int catBg(String cat) {
+                  if (cat.equals("Video")) return android.graphics.Color.parseColor("#EFF6FF");
+                  if (cat.equals("APK")) return android.graphics.Color.parseColor("#FFFBEB");
+                  if (cat.equals("Gambar")) return android.graphics.Color.parseColor("#ECFDF5");
+                  if (cat.equals("Musik")) return android.graphics.Color.parseColor("#F5F3FF");
+                  return android.graphics.Color.parseColor("#F1F5F9");
+              }
+
+              private static String catBadge(String cat) {
+                  if (cat.equals("Video")) return "VID";
+                  if (cat.equals("APK")) return "APK";
+                  if (cat.equals("Gambar")) return "IMG";
+                  if (cat.equals("Musik")) return "MP3";
+                  return "FL";
+              }
+
+              private static android.graphics.drawable.GradientDrawable rr(int fill, int stroke, int strokePx, float r) {
+                  android.graphics.drawable.GradientDrawable gd = new android.graphics.drawable.GradientDrawable();
+                  gd.setColor(fill);
+                  gd.setCornerRadius(r);
+                  if (strokePx > 0) gd.setStroke(strokePx, stroke);
+                  return gd;
+              }
+
+              private static int dp(Context c, float v) {
+                  return (int) android.util.TypedValue.applyDimension(android.util.TypedValue.COMPLEX_UNIT_DIP, v, c.getResources().getDisplayMetrics());
+              }
+
+              private static String fmtEta(long sec) {
+                  if (sec <= 0 || sec > 36000) return "--:--";
+                  long m = sec / 60;
+                  long s = sec % 60;
+                  return String.format(java.util.Locale.US, "%d:%02d", m, s);
+              }
+
               private static void fetchPeerFiles(final Activity act, final String hostPort) {
                   final ProgressDialog pd = ProgressDialog.show(act, "Menghubungkan...", "Membaca daftar dari " + hostPort, true, false);
                   new Thread(new Runnable() {
                       @Override public void run() {
-                          final List<String> names = new ArrayList<>(), urls = new ArrayList<>(), labels = new ArrayList<>();
+                          final List<String> names = new ArrayList<>(), urls = new ArrayList<>();
+                          final List<Long> sizes = new ArrayList<>();
                           String err = null;
                           try {
-                              HttpURLConnection conn = (HttpURLConnection) new URL("http://" + hostPort + "/api/list").openConnection();
+                              HttpURLConnection conn = (HttpURLConnection) new URL("http://" + hostPort + "/list?mode=all").openConnection();
                               conn.setConnectTimeout(4000);
                               conn.setReadTimeout(8000);
                               if (conn.getResponseCode() == 200) {
@@ -815,7 +890,16 @@ jobs:
                                   String l;
                                   while ((l = br.readLine()) != null) sb.append(l);
                                   br.close();
-                                  JSONArray arr = new JSONArray(sb.toString());
+                                  String rawJson = sb.toString().trim();
+                                  JSONArray arr;
+                                  if (rawJson.startsWith("{")) {
+                                      JSONObject rootObj = new JSONObject(rawJson);
+                                      arr = rootObj.optJSONArray("files");
+                                      if (arr == null) arr = rootObj.optJSONArray("items");
+                                      if (arr == null) arr = new JSONArray();
+                                  } else {
+                                      arr = new JSONArray(rawJson);
+                                  }
                                   for (int i = 0; i < arr.length(); i++) {
                                       JSONObject o = arr.getJSONObject(i);
                                       String n = o.optString("name", "file_" + i);
@@ -824,7 +908,7 @@ jobs:
                                       if (!u.startsWith("http")) u = "http://" + hostPort + (u.startsWith("/") ? u : "/" + u);
                                       names.add(n);
                                       urls.add(u);
-                                      labels.add(n + (sz > 0 ? " (" + humanSize(sz) + ")" : ""));
+                                      sizes.add(sz);
                                   }
                               } else err = "HTTP " + conn.getResponseCode();
                               conn.disconnect();
@@ -833,43 +917,229 @@ jobs:
                           mainHandler.post(new Runnable() {
                               @Override public void run() {
                                   try { pd.dismiss(); } catch (Throwable ignored) {}
-                                  if (finalErr != null) Toast.makeText(act, "Gagal: " + finalErr, Toast.LENGTH_LONG).show();
-                                  else if (names.isEmpty()) Toast.makeText(act, "Folder pengirim kosong", Toast.LENGTH_SHORT).show();
-                                  else new AlertDialog.Builder(act)
-                                          .setTitle("Pilih File (" + names.size() + ")")
-                                          .setItems(labels.toArray(new String[0]), new DialogInterface.OnClickListener() {
-                                              @Override public void onClick(DialogInterface d, int w) {
-                                                  downloadFile(act, urls.get(w), names.get(w).replace(" (1 Folder Penuh)", "").replace("/", "_"));
-                                              }
-                                          })
-                                          .setNegativeButton("Tutup", null).show();
+                                  if (finalErr != null) { Toast.makeText(act, "Gagal: " + finalErr, Toast.LENGTH_LONG).show(); return; }
+                                  if (names.isEmpty()) { Toast.makeText(act, "Folder pengirim kosong", Toast.LENGTH_SHORT).show(); return; }
+                                  showCategorizedPeerList(act, hostPort, names, urls, sizes);
                               }
                           });
                       }
                   }).start();
               }
 
+              private static void showCategorizedPeerList(final Activity act, String hostPort, final List<String> names, final List<String> urls, final List<Long> sizes) {
+                  final android.app.Dialog d = new android.app.Dialog(act);
+                  d.requestWindowFeature(android.view.Window.FEATURE_NO_TITLE);
+                  if (d.getWindow() != null) d.getWindow().setBackgroundDrawable(new android.graphics.drawable.ColorDrawable(android.graphics.Color.TRANSPARENT));
+
+                  LinearLayout card = new LinearLayout(act);
+                  card.setOrientation(LinearLayout.VERTICAL);
+                  card.setPadding(dp(act, 18), dp(act, 18), dp(act, 18), dp(act, 14));
+                  card.setBackground(rr(android.graphics.Color.WHITE, android.graphics.Color.parseColor("#E5E7EB"), 1, dp(act, 22)));
+
+                  TextView title = new TextView(act);
+                  title.setText("File dari " + hostPort);
+                  title.setTextSize(17);
+                  title.setTypeface(null, android.graphics.Typeface.BOLD);
+                  title.setTextColor(android.graphics.Color.parseColor("#111827"));
+                  card.addView(title);
+
+                  TextView sub = new TextView(act);
+                  sub.setText(names.size() + " file dikelompokkan berdasarkan kategori");
+                  sub.setTextSize(11.5f);
+                  sub.setTextColor(android.graphics.Color.parseColor("#6B7280"));
+                  sub.setPadding(0, dp(act, 2), 0, dp(act, 10));
+                  card.addView(sub);
+
+                  android.widget.ScrollView sv = new android.widget.ScrollView(act);
+                  LinearLayout listWrap = new LinearLayout(act);
+                  listWrap.setOrientation(LinearLayout.VERTICAL);
+
+                  String[] order = new String[]{"Video", "APK", "Gambar", "Musik", "File & Dokumen"};
+                  for (String cat : order) {
+                      List<Integer> idxs = new ArrayList<>();
+                      for (int i = 0; i < names.size(); i++) {
+                          if (getFileCategory(names.get(i)).equals(cat)) idxs.add(i);
+                      }
+                      if (idxs.isEmpty()) continue;
+
+                      int col = catColor(cat);
+                      int bg = catBg(cat);
+
+                      LinearLayout hdr = new LinearLayout(act);
+                      hdr.setOrientation(LinearLayout.HORIZONTAL);
+                      hdr.setGravity(android.view.Gravity.CENTER_VERTICAL);
+                      hdr.setPadding(dp(act, 10), dp(act, 6), dp(act, 10), dp(act, 6));
+                      hdr.setBackground(rr(bg, 0, 0, dp(act, 10)));
+                      LinearLayout.LayoutParams hlp = new LinearLayout.LayoutParams(android.view.ViewGroup.LayoutParams.MATCH_PARENT, android.view.ViewGroup.LayoutParams.WRAP_CONTENT);
+                      hlp.topMargin = dp(act, 8);
+                      hlp.bottomMargin = dp(act, 6);
+
+                      TextView ht = new TextView(act);
+                      ht.setText(cat);
+                      ht.setTextSize(12.5f);
+                      ht.setTypeface(null, android.graphics.Typeface.BOLD);
+                      ht.setTextColor(col);
+                      hdr.addView(ht, new LinearLayout.LayoutParams(0, android.view.ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+
+                      TextView hc = new TextView(act);
+                      hc.setText(idxs.size() + " file");
+                      hc.setTextSize(11);
+                      hc.setTextColor(col);
+                      hdr.addView(hc);
+                      listWrap.addView(hdr, hlp);
+
+                      for (final int idx : idxs) {
+                          LinearLayout row = new LinearLayout(act);
+                          row.setOrientation(LinearLayout.HORIZONTAL);
+                          row.setGravity(android.view.Gravity.CENTER_VERTICAL);
+                          row.setPadding(dp(act, 12), dp(act, 10), dp(act, 12), dp(act, 10));
+                          row.setBackground(rr(android.graphics.Color.WHITE, android.graphics.Color.parseColor("#E5E7EB"), dp(act, 1), dp(act, 14)));
+                          LinearLayout.LayoutParams rlp = new LinearLayout.LayoutParams(android.view.ViewGroup.LayoutParams.MATCH_PARENT, android.view.ViewGroup.LayoutParams.WRAP_CONTENT);
+                          rlp.bottomMargin = dp(act, 6);
+
+                          TextView badge = new TextView(act);
+                          badge.setText(catBadge(cat));
+                          badge.setTextSize(10.5f);
+                          badge.setTypeface(null, android.graphics.Typeface.BOLD);
+                          badge.setTextColor(col);
+                          badge.setGravity(android.view.Gravity.CENTER);
+                          badge.setBackground(rr(bg, 0, 0, dp(act, 10)));
+                          LinearLayout.LayoutParams blp = new LinearLayout.LayoutParams(dp(act, 36), dp(act, 36));
+                          blp.rightMargin = dp(act, 10);
+                          row.addView(badge, blp);
+
+                          LinearLayout info = new LinearLayout(act);
+                          info.setOrientation(LinearLayout.VERTICAL);
+                          TextView nm = new TextView(act);
+                          nm.setText(names.get(idx));
+                          nm.setTextSize(12.5f);
+                          nm.setTypeface(null, android.graphics.Typeface.BOLD);
+                          nm.setTextColor(android.graphics.Color.parseColor("#111827"));
+                          nm.setMaxLines(2);
+                          info.addView(nm);
+                          TextView sz = new TextView(act);
+                          sz.setText(sizes.get(idx) > 0 ? humanSize(sizes.get(idx)) : "Folder ZIP / Ukuran otomatis");
+                          sz.setTextSize(10.5f);
+                          sz.setTextColor(android.graphics.Color.parseColor("#6B7280"));
+                          info.addView(sz);
+                          row.addView(info, new LinearLayout.LayoutParams(0, android.view.ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+
+                          TextView dl = new TextView(act);
+                          dl.setText("Unduh");
+                          dl.setTextSize(11.5f);
+                          dl.setTypeface(null, android.graphics.Typeface.BOLD);
+                          dl.setTextColor(android.graphics.Color.WHITE);
+                          dl.setPadding(dp(act, 12), dp(act, 7), dp(act, 12), dp(act, 7));
+                          dl.setBackground(rr(col, 0, 0, dp(act, 10)));
+                          row.addView(dl);
+
+                          row.setOnClickListener(new View.OnClickListener() {
+                              @Override public void onClick(View v) {
+                                  downloadFile(act, urls.get(idx), names.get(idx).replace(" (1 Folder Penuh)", "").replace("/", "_"));
+                              }
+                          });
+                          listWrap.addView(row, rlp);
+                      }
+                  }
+                  sv.addView(listWrap);
+                  int maxH = (int) (act.getResources().getDisplayMetrics().heightPixels * 0.56f);
+                  card.addView(sv, new LinearLayout.LayoutParams(android.view.ViewGroup.LayoutParams.MATCH_PARENT, maxH));
+
+                  TextView closeBtn = new TextView(act);
+                  closeBtn.setText("Tutup");
+                  closeBtn.setTextSize(13.5f);
+                  closeBtn.setTypeface(null, android.graphics.Typeface.BOLD);
+                  closeBtn.setTextColor(android.graphics.Color.parseColor("#374151"));
+                  closeBtn.setGravity(android.view.Gravity.CENTER);
+                  closeBtn.setPadding(0, dp(act, 11), 0, dp(act, 11));
+                  closeBtn.setBackground(rr(android.graphics.Color.parseColor("#F3F4F6"), 0, 0, dp(act, 12)));
+                  LinearLayout.LayoutParams clp = new LinearLayout.LayoutParams(android.view.ViewGroup.LayoutParams.MATCH_PARENT, android.view.ViewGroup.LayoutParams.WRAP_CONTENT);
+                  clp.topMargin = dp(act, 10);
+                  closeBtn.setOnClickListener(new View.OnClickListener() { @Override public void onClick(View v) { d.dismiss(); } });
+                  card.addView(closeBtn, clp);
+
+                  d.setContentView(card);
+                  d.show();
+                  if (d.getWindow() != null) d.getWindow().setLayout((int) (act.getResources().getDisplayMetrics().widthPixels * 0.92f), android.view.ViewGroup.LayoutParams.WRAP_CONTENT);
+              }
+
               private static void downloadFile(final Activity act, final String fileUrl, final String fileName) {
                   cancelDownload.set(false);
-                  final ProgressDialog pd = new ProgressDialog(act);
-                  pd.setTitle("Mengunduh...");
-                  pd.setMessage(fileName);
-                  pd.setProgressStyle(ProgressDialog.STYLE_HORIZONTAL);
-                  pd.setMax(100);
-                  pd.setCancelable(false);
-                  pd.setButton(DialogInterface.BUTTON_NEGATIVE, "Batal", new DialogInterface.OnClickListener() {
-                      @Override public void onClick(DialogInterface d, int w) { cancelDownload.set(true); }
+                  final String cat = getFileCategory(fileName);
+                  final int accent = catColor(cat);
+
+                  // Anti-batal: tidak bisa ditutup kecuali ketuk tombol Batal (atau selesai)
+                  final android.app.Dialog d = new android.app.Dialog(act);
+                  d.requestWindowFeature(android.view.Window.FEATURE_NO_TITLE);
+                  d.setCancelable(false);
+                  d.setCanceledOnTouchOutside(false);
+                  if (d.getWindow() != null) d.getWindow().setBackgroundDrawable(new android.graphics.drawable.ColorDrawable(android.graphics.Color.TRANSPARENT));
+
+                  LinearLayout card = new LinearLayout(act);
+                  card.setOrientation(LinearLayout.VERTICAL);
+                  card.setPadding(dp(act, 20), dp(act, 18), dp(act, 20), dp(act, 18));
+                  card.setBackground(rr(android.graphics.Color.WHITE, accent, dp(act, 1), dp(act, 20)));
+
+                  LinearLayout topRow = new LinearLayout(act);
+                  topRow.setOrientation(LinearLayout.HORIZONTAL);
+                  topRow.setGravity(android.view.Gravity.CENTER_VERTICAL);
+                  TextView hdr = new TextView(act);
+                  hdr.setText("Progres Unduhan  •  " + cat);
+                  hdr.setTextSize(15);
+                  hdr.setTypeface(null, android.graphics.Typeface.BOLD);
+                  hdr.setTextColor(android.graphics.Color.parseColor("#111827"));
+                  topRow.addView(hdr, new LinearLayout.LayoutParams(0, android.view.ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+                  final TextView pctTv = new TextView(act);
+                  pctTv.setText("0%");
+                  pctTv.setTextSize(15);
+                  pctTv.setTypeface(null, android.graphics.Typeface.BOLD);
+                  pctTv.setTextColor(accent);
+                  topRow.addView(pctTv);
+                  card.addView(topRow);
+
+                  TextView nmTv = new TextView(act);
+                  nmTv.setText(fileName);
+                  nmTv.setTextSize(12.5f);
+                  nmTv.setTextColor(android.graphics.Color.parseColor("#374151"));
+                  nmTv.setPadding(0, dp(act, 6), 0, dp(act, 10));
+                  card.addView(nmTv);
+
+                  final android.widget.ProgressBar bar = new android.widget.ProgressBar(act, null, android.R.attr.progressBarStyleHorizontal);
+                  bar.setMax(1000);
+                  bar.setProgress(0);
+                  card.addView(bar, new LinearLayout.LayoutParams(android.view.ViewGroup.LayoutParams.MATCH_PARENT, dp(act, 10)));
+
+                  final TextView metaTv = new TextView(act);
+                  metaTv.setText("Menghubungkan...  •  0 KB/s  •  ETA --:--");
+                  metaTv.setTextSize(11);
+                  metaTv.setTextColor(android.graphics.Color.parseColor("#6B7280"));
+                  metaTv.setPadding(0, dp(act, 8), 0, dp(act, 14));
+                  card.addView(metaTv);
+
+                  final TextView cancelBtn = new TextView(act);
+                  cancelBtn.setText("Batal");
+                  cancelBtn.setTextSize(13.5f);
+                  cancelBtn.setTypeface(null, android.graphics.Typeface.BOLD);
+                  cancelBtn.setTextColor(android.graphics.Color.WHITE);
+                  cancelBtn.setGravity(android.view.Gravity.CENTER);
+                  cancelBtn.setPadding(0, dp(act, 11), 0, dp(act, 11));
+                  cancelBtn.setBackground(rr(android.graphics.Color.parseColor("#DC2626"), 0, 0, dp(act, 12)));
+                  cancelBtn.setOnClickListener(new View.OnClickListener() {
+                      @Override public void onClick(View v) {
+                          cancelDownload.set(true);
+                          cancelBtn.setText("Membatalkan...");
+                      }
                   });
-                  pd.show();
+                  card.addView(cancelBtn);
+
+                  d.setContentView(card);
+                  d.show();
+                  if (d.getWindow() != null) d.getWindow().setLayout((int) (act.getResources().getDisplayMetrics().widthPixels * 0.90f), android.view.ViewGroup.LayoutParams.WRAP_CONTENT);
+
                   new Thread(new Runnable() {
                       @Override public void run() {
                           String recvBase = getRecvDirPath(act);
-                          File outDir;
-                          if (recvBase.equals(getDownloadsBase().getAbsolutePath())) {
-                              outDir = getTerimaSubdirForFile(fileName);
-                          } else {
-                              outDir = new File(recvBase);
-                          }
+                          File outDir = recvBase.equals(getDownloadsBase().getAbsolutePath()) ? getTerimaSubdirForFile(fileName) : new File(recvBase);
                           if (!outDir.exists()) outDir.mkdirs();
                           final File outFile = new File(outDir, fileName);
                           String err = null;
@@ -878,22 +1148,41 @@ jobs:
                               HttpURLConnection conn = (HttpURLConnection) new URL(fileUrl).openConnection();
                               conn.setConnectTimeout(6000);
                               conn.setReadTimeout(15000);
-                              long total = conn.getContentLength();
+                              final long total = conn.getContentLength();
                               InputStream in = new BufferedInputStream(conn.getInputStream());
                               FileOutputStream fos = new FileOutputStream(outFile);
                               byte[] buf = new byte[32768];
                               long done = 0;
-                              int n, lastPct = -1;
+                              int n;
+                              long tStart = System.currentTimeMillis();
+                              long lastUi = 0;
                               while ((n = in.read(buf)) != -1) {
                                   if (cancelDownload.get()) { cancelled = true; break; }
                                   fos.write(buf, 0, n);
                                   done += n;
-                                  if (total > 0) {
-                                      final int pct = (int) ((done * 100L) / total);
-                                      if (pct != lastPct) {
-                                          lastPct = pct;
-                                          mainHandler.post(new Runnable() { @Override public void run() { pd.setProgress(pct); } });
-                                      }
+                                  long now = System.currentTimeMillis();
+                                  if (now - lastUi >= 200) {
+                                      lastUi = now;
+                                      final long elapsedMs = Math.max(1L, now - tStart);
+                                      final double bps = (done * 1000.0) / elapsedMs;
+                                      final long curDone = done;
+                                      final int prog = total > 0 ? (int) ((done * 1000L) / total) : 0;
+                                      final int pct = total > 0 ? (int) ((done * 100L) / total) : 0;
+                                      final long etaSec = (total > 0 && bps > 1) ? (long) ((total - done) / bps) : -1;
+                                      mainHandler.post(new Runnable() {
+                                          @Override public void run() {
+                                              if (total > 0) {
+                                                  bar.setIndeterminate(false);
+                                                  bar.setProgress(prog);
+                                                  pctTv.setText(pct + "%");
+                                                  metaTv.setText(humanSize(curDone) + " / " + humanSize(total) + "  •  " + humanSize((long) bps) + "/s  •  ETA " + fmtEta(etaSec));
+                                              } else {
+                                                  bar.setIndeterminate(true);
+                                                  pctTv.setText("...");
+                                                  metaTv.setText(humanSize(curDone) + "  •  " + humanSize((long) bps) + "/s");
+                                              }
+                                          }
+                                      });
                                   }
                               }
                               fos.flush(); fos.close(); in.close(); conn.disconnect();
@@ -906,7 +1195,7 @@ jobs:
                           final boolean wasCancelled = cancelled;
                           mainHandler.post(new Runnable() {
                               @Override public void run() {
-                                  try { pd.dismiss(); } catch (Throwable ignored) {}
+                                  try { d.dismiss(); } catch (Throwable ignored) {}
                                   if (wasCancelled) Toast.makeText(act, "Unduhan dibatalkan", Toast.LENGTH_SHORT).show();
                                   else if (finalErr != null) Toast.makeText(act, "Gagal: " + finalErr, Toast.LENGTH_LONG).show();
                                   else Toast.makeText(act, "Selesai: " + outFile.getAbsolutePath(), Toast.LENGTH_LONG).show();
@@ -917,6 +1206,520 @@ jobs:
               }
           }
           JAVA_EOF
+          cat << 'UI_EOF' > src/app/src/main/java/eu/kanade/tachiyomi/ui/setting/WifiTransferDialogHelper.java
+          package eu.kanade.tachiyomi.ui.setting;
+
+          import android.app.Activity;
+          import android.app.Dialog;
+          import android.content.Context;
+          import android.content.pm.ApplicationInfo;
+          import android.content.pm.PackageManager;
+          import android.graphics.Color;
+          import android.graphics.Typeface;
+          import android.graphics.drawable.ColorDrawable;
+          import android.graphics.drawable.Drawable;
+          import android.graphics.drawable.GradientDrawable;
+          import android.os.Environment;
+          import android.text.Editable;
+          import android.text.TextWatcher;
+          import android.util.TypedValue;
+          import android.view.Gravity;
+          import android.view.View;
+          import android.view.ViewGroup;
+          import android.view.Window;
+          import android.widget.BaseAdapter;
+          import android.widget.EditText;
+          import android.widget.GridView;
+          import android.widget.HorizontalScrollView;
+          import android.widget.ImageView;
+          import android.widget.LinearLayout;
+          import android.widget.TextView;
+          import android.widget.Toast;
+
+          import java.io.File;
+          import java.util.ArrayList;
+          import java.util.Arrays;
+          import java.util.Collections;
+          import java.util.Comparator;
+          import java.util.HashSet;
+          import java.util.List;
+          import java.util.Set;
+
+          public class WifiTransferDialogHelper {
+
+              private static int dp(Context c, float v) {
+                  return (int) TypedValue.applyDimension(TypedValue.COMPLEX_UNIT_DIP, v, c.getResources().getDisplayMetrics());
+              }
+
+              private static GradientDrawable roundRect(int fill, int stroke, int strokePx, float radiusPx) {
+                  GradientDrawable gd = new GradientDrawable();
+                  gd.setColor(fill);
+                  gd.setCornerRadius(radiusPx);
+                  if (strokePx > 0) gd.setStroke(strokePx, stroke);
+                  return gd;
+              }
+
+              private static Dialog makeRoundedDialog(Activity act) {
+                  Dialog d = new Dialog(act);
+                  d.requestWindowFeature(Window.FEATURE_NO_TITLE);
+                  Window w = d.getWindow();
+                  if (w != null) w.setBackgroundDrawable(new ColorDrawable(Color.TRANSPARENT));
+                  return d;
+              }
+
+              private static void sizeDialog(Dialog d, Activity act) {
+                  Window w = d.getWindow();
+                  if (w != null) {
+                      int width = (int) (act.getResources().getDisplayMetrics().widthPixels * 0.92f);
+                      w.setLayout(width, ViewGroup.LayoutParams.WRAP_CONTENT);
+                  }
+              }
+
+              public static void showMainDialog(final Activity act, final WifiTransferHelper.StatusListener listener) {
+                  final Dialog d = makeRoundedDialog(act);
+                  LinearLayout card = new LinearLayout(act);
+                  card.setOrientation(LinearLayout.VERTICAL);
+                  card.setPadding(dp(act, 20), dp(act, 20), dp(act, 20), dp(act, 16));
+                  card.setBackground(roundRect(Color.WHITE, Color.parseColor("#E5E7EB"), 1, dp(act, 22)));
+
+                  TextView title = new TextView(act);
+                  title.setText("Transfer Wi-Fi");
+                  title.setTextSize(19);
+                  title.setTypeface(null, Typeface.BOLD);
+                  title.setTextColor(Color.parseColor("#111827"));
+                  card.addView(title);
+
+                  TextView sub = new TextView(act);
+                  sub.setText("Pilih mode kirim atau terima lewat Wi-Fi lokal");
+                  sub.setTextSize(12);
+                  sub.setTextColor(Color.parseColor("#6B7280"));
+                  sub.setPadding(0, dp(act, 4), 0, dp(act, 16));
+                  card.addView(sub);
+
+                  LinearLayout sendCard = makeModeCard(act, "FL", Color.parseColor("#FFF3E0"), Color.parseColor("#E65100"),
+                          Color.WHITE, Color.parseColor("#E5E7EB"),
+                          "Kirim File", "APK, video, musik, gambar, folder");
+                  sendCard.setOnClickListener(new View.OnClickListener() {
+                      @Override public void onClick(View v) { d.dismiss(); showSendPickerDialog(act, listener); }
+                  });
+                  LinearLayout.LayoutParams lp1 = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+                  lp1.bottomMargin = dp(act, 10);
+                  card.addView(sendCard, lp1);
+
+                  LinearLayout recvCard = makeModeCard(act, "↓", Color.parseColor("#D1FAE5"), Color.parseColor("#047857"),
+                          Color.parseColor("#F0FDF4"), Color.parseColor("#A7F3D0"),
+                          "Terima dari HP Lain", "Deteksi otomatis atau IP manual");
+                  recvCard.setOnClickListener(new View.OnClickListener() {
+                      @Override public void onClick(View v) { d.dismiss(); showReceiveDialog(act); }
+                  });
+                  LinearLayout.LayoutParams lp2 = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+                  lp2.bottomMargin = dp(act, 14);
+                  card.addView(recvCard, lp2);
+
+                  TextView closeBtn = new TextView(act);
+                  closeBtn.setText("Tutup");
+                  closeBtn.setTextSize(14);
+                  closeBtn.setTypeface(null, Typeface.BOLD);
+                  closeBtn.setTextColor(Color.parseColor("#374151"));
+                  closeBtn.setGravity(Gravity.CENTER);
+                  closeBtn.setPadding(0, dp(act, 12), 0, dp(act, 12));
+                  closeBtn.setBackground(roundRect(Color.parseColor("#F3F4F6"), 0, 0, dp(act, 12)));
+                  closeBtn.setOnClickListener(new View.OnClickListener() { @Override public void onClick(View v) { d.dismiss(); } });
+                  card.addView(closeBtn);
+
+                  d.setContentView(card);
+                  d.show();
+                  sizeDialog(d, act);
+              }
+
+              private static LinearLayout makeModeCard(Context c, String badgeText, int badgeBg, int badgeFg, int cardBg, int cardBorder, String titleTxt, String subTxt) {
+                  LinearLayout row = new LinearLayout(c);
+                  row.setOrientation(LinearLayout.HORIZONTAL);
+                  row.setGravity(Gravity.CENTER_VERTICAL);
+                  row.setPadding(dp(c, 14), dp(c, 14), dp(c, 14), dp(c, 14));
+                  row.setBackground(roundRect(cardBg, cardBorder, dp(c, 1), dp(c, 16)));
+
+                  TextView badge = new TextView(c);
+                  badge.setText(badgeText);
+                  badge.setTextColor(badgeFg);
+                  badge.setTextSize(14);
+                  badge.setTypeface(null, Typeface.BOLD);
+                  badge.setGravity(Gravity.CENTER);
+                  badge.setBackground(roundRect(badgeBg, 0, 0, dp(c, 12)));
+                  LinearLayout.LayoutParams blp = new LinearLayout.LayoutParams(dp(c, 42), dp(c, 42));
+                  blp.rightMargin = dp(c, 12);
+                  row.addView(badge, blp);
+
+                  LinearLayout texts = new LinearLayout(c);
+                  texts.setOrientation(LinearLayout.VERTICAL);
+                  TextView t = new TextView(c);
+                  t.setText(titleTxt);
+                  t.setTextColor(Color.parseColor("#111827"));
+                  t.setTextSize(14.5f);
+                  t.setTypeface(null, Typeface.BOLD);
+                  texts.addView(t);
+                  TextView s = new TextView(c);
+                  s.setText(subTxt);
+                  s.setTextColor(Color.parseColor("#6B7280"));
+                  s.setTextSize(12);
+                  texts.addView(s);
+                  row.addView(texts, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+
+                  TextView arrow = new TextView(c);
+                  arrow.setText("›");
+                  arrow.setTextColor(Color.parseColor("#9CA3AF"));
+                  arrow.setTextSize(20);
+                  row.addView(arrow);
+                  return row;
+              }
+
+              public static void showReceiveDialog(final Activity act) {
+                  final Dialog d = makeRoundedDialog(act);
+                  LinearLayout card = new LinearLayout(act);
+                  card.setOrientation(LinearLayout.VERTICAL);
+                  card.setPadding(dp(act, 20), dp(act, 20), dp(act, 20), dp(act, 18));
+                  card.setBackground(roundRect(Color.WHITE, Color.parseColor("#E5E7EB"), 1, dp(act, 22)));
+
+                  TextView badge = new TextView(act);
+                  badge.setText("●  Pencarian Otomatis");
+                  badge.setTextSize(11.5f);
+                  badge.setTypeface(null, Typeface.BOLD);
+                  badge.setTextColor(Color.parseColor("#047857"));
+                  badge.setPadding(dp(act, 10), dp(act, 4), dp(act, 10), dp(act, 4));
+                  badge.setBackground(roundRect(Color.parseColor("#ECFDF5"), Color.parseColor("#A7F3D0"), dp(act, 1), dp(act, 999)));
+                  LinearLayout.LayoutParams bdlp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+                  bdlp.bottomMargin = dp(act, 10);
+                  card.addView(badge, bdlp);
+
+                  TextView title = new TextView(act);
+                  title.setText("Cari HP Pengirim");
+                  title.setTextSize(19);
+                  title.setTypeface(null, Typeface.BOLD);
+                  title.setTextColor(Color.parseColor("#111827"));
+                  card.addView(title);
+
+                  TextView desc = new TextView(act);
+                  desc.setText("Pastikan Mode Kirim aktif di HP pengirim, lalu tekan Cari Ulang atau masukkan IP manual:");
+                  desc.setTextSize(12);
+                  desc.setTextColor(Color.parseColor("#6B7280"));
+                  desc.setPadding(0, dp(act, 4), 0, dp(act, 12));
+                  card.addView(desc);
+
+                  final EditText ipInput = new EditText(act);
+                  String last = WifiTransferHelper.getLastIp(act);
+                  if (last.isEmpty()) last = WifiTransferHelper.getLocalIpAddress() + ":" + WifiTransferHelper.getPort(act);
+                  ipInput.setText(last);
+                  ipInput.setSingleLine(true);
+                  ipInput.setTextSize(14);
+                  ipInput.setTextColor(Color.parseColor("#111827"));
+                  ipInput.setPadding(dp(act, 14), dp(act, 12), dp(act, 14), dp(act, 12));
+                  ipInput.setBackground(roundRect(Color.WHITE, Color.parseColor("#D1D5DB"), dp(act, 1), dp(act, 12)));
+                  LinearLayout.LayoutParams ilp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+                  ilp.bottomMargin = dp(act, 14);
+                  card.addView(ipInput, ilp);
+
+                  LinearLayout btns = new LinearLayout(act);
+                  btns.setOrientation(LinearLayout.HORIZONTAL);
+                  btns.setGravity(Gravity.END);
+
+                  TextView bScan = new TextView(act);
+                  bScan.setText("Cari Ulang");
+                  bScan.setTextSize(13);
+                  bScan.setTypeface(null, Typeface.BOLD);
+                  bScan.setTextColor(Color.parseColor("#1976D2"));
+                  bScan.setGravity(Gravity.CENTER);
+                  bScan.setPadding(dp(act, 14), dp(act, 11), dp(act, 14), dp(act, 11));
+                  bScan.setBackground(roundRect(Color.parseColor("#EBF5FF"), 0, 0, dp(act, 10)));
+                  bScan.setOnClickListener(new View.OnClickListener() { @Override public void onClick(View v) { WifiTransferDialogHelper.showReceiveDialog(act); } });
+                  LinearLayout.LayoutParams p1 = new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f);
+                  p1.rightMargin = dp(act, 8);
+                  btns.addView(bScan, p1);
+
+                  TextView bCancel = new TextView(act);
+                  bCancel.setText("Batal");
+                  bCancel.setTextSize(13);
+                  bCancel.setTypeface(null, Typeface.BOLD);
+                  bCancel.setTextColor(Color.WHITE);
+                  bCancel.setGravity(Gravity.CENTER);
+                  bCancel.setPadding(dp(act, 14), dp(act, 11), dp(act, 14), dp(act, 11));
+                  bCancel.setBackground(roundRect(Color.parseColor("#6B7E8A"), 0, 0, dp(act, 10)));
+                  bCancel.setOnClickListener(new View.OnClickListener() { @Override public void onClick(View v) { d.dismiss(); } });
+                  LinearLayout.LayoutParams p2 = new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f);
+                  p2.rightMargin = dp(act, 8);
+                  btns.addView(bCancel, p2);
+
+                  TextView bConn = new TextView(act);
+                  bConn.setText("Hubungkan");
+                  bConn.setTextSize(13);
+                  bConn.setTypeface(null, Typeface.BOLD);
+                  bConn.setTextColor(Color.WHITE);
+                  bConn.setGravity(Gravity.CENTER);
+                  bConn.setPadding(dp(act, 14), dp(act, 11), dp(act, 14), dp(act, 11));
+                  bConn.setBackground(roundRect(Color.parseColor("#1976D2"), 0, 0, dp(act, 10)));
+                  bConn.setOnClickListener(new View.OnClickListener() {
+                      @Override public void onClick(View v) {
+                          String ip = ipInput.getText().toString().trim().replace("http://", "").replace("https://", "");
+                          if (ip.isEmpty()) return;
+                          if (ip.endsWith("/")) ip = ip.substring(0, ip.length() - 1);
+                          if (!ip.contains(":")) ip = ip + ":" + WifiTransferHelper.getPort(act);
+                          WifiTransferHelper.saveIpToHistory(act, ip);
+                          d.dismiss();
+                          WifiTransferDialogHelper.showReceiveDialog(act);
+                      }
+                  });
+                  btns.addView(bConn, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+
+                  card.addView(btns);
+                  d.setContentView(card);
+                  d.show();
+                  sizeDialog(d, act);
+              }
+
+              private static class PickItem {
+                  String name, sub;
+                  File file;
+                  Drawable icon;
+                  PickItem(String n, String s, File f, Drawable ic) { name = n; sub = s; file = f; icon = ic; }
+              }
+
+              public static void showSendPickerDialog(final Activity act, final WifiTransferHelper.StatusListener listener) {
+                  final Dialog d = makeRoundedDialog(act);
+                  LinearLayout card = new LinearLayout(act);
+                  card.setOrientation(LinearLayout.VERTICAL);
+                  card.setPadding(dp(act, 16), dp(act, 16), dp(act, 16), dp(act, 14));
+                  card.setBackground(roundRect(Color.WHITE, Color.parseColor("#E5E7EB"), 1, dp(act, 22)));
+
+                  TextView title = new TextView(act);
+                  title.setText("Kirim File");
+                  title.setTextSize(18);
+                  title.setTypeface(null, Typeface.BOLD);
+                  title.setTextColor(Color.parseColor("#111827"));
+                  title.setPadding(0, 0, 0, dp(act, 10));
+                  card.addView(title);
+
+                  final String[] tabs = new String[]{"APK", "Video", "Musik", "Gambar", "Internal", "SD Card"};
+                  final int[] activeTab = new int[]{0};
+                  final Set<String> selectedPaths = new HashSet<>();
+                  final List<PickItem> allItems = new ArrayList<>();
+                  final List<PickItem> shownItems = new ArrayList<>();
+                  final TextView[] tabViews = new TextView[tabs.length];
+
+                  HorizontalScrollView hsv = new HorizontalScrollView(act);
+                  hsv.setHorizontalScrollBarEnabled(false);
+                  LinearLayout tabRow = new LinearLayout(act);
+                  tabRow.setOrientation(LinearLayout.HORIZONTAL);
+                  tabRow.setPadding(0, 0, 0, dp(act, 10));
+
+                  final EditText search = new EditText(act);
+                  search.setHint("Cari nama file atau aplikasi...");
+                  search.setSingleLine(true);
+                  search.setTextSize(13);
+                  search.setPadding(dp(act, 12), dp(act, 9), dp(act, 12), dp(act, 9));
+                  search.setBackground(roundRect(Color.WHITE, Color.parseColor("#D1D5DB"), dp(act, 1), dp(act, 12)));
+
+                  final TextView countLbl = new TextView(act);
+                  countLbl.setText("0 file dipilih");
+                  countLbl.setTextSize(13);
+                  countLbl.setTypeface(null, Typeface.BOLD);
+                  countLbl.setTextColor(Color.parseColor("#111827"));
+
+                  final TextView btnSend = new TextView(act);
+                  btnSend.setText("Kirim");
+                  btnSend.setTextSize(13.5f);
+                  btnSend.setTypeface(null, Typeface.BOLD);
+                  btnSend.setTextColor(Color.WHITE);
+                  btnSend.setGravity(Gravity.CENTER);
+                  btnSend.setPadding(dp(act, 24), dp(act, 11), dp(act, 24), dp(act, 11));
+                  btnSend.setBackground(roundRect(Color.parseColor("#93C5FD"), 0, 0, dp(act, 12)));
+
+                  final BaseAdapter adapter = new BaseAdapter() {
+                      @Override public int getCount() { return shownItems.size(); }
+                      @Override public Object getItem(int pos) { return shownItems.get(pos); }
+                      @Override public long getItemId(int pos) { return pos; }
+                      @Override public View getView(int pos, View cv, ViewGroup parent) {
+                          final PickItem it = shownItems.get(pos);
+                          final boolean sel = selectedPaths.contains(it.file.getAbsolutePath());
+                          LinearLayout box = new LinearLayout(act);
+                          box.setOrientation(LinearLayout.VERTICAL);
+                          box.setGravity(Gravity.CENTER_HORIZONTAL);
+                          box.setPadding(dp(act, 6), dp(act, 8), dp(act, 6), dp(act, 8));
+                          box.setBackground(roundRect(sel ? Color.parseColor("#EFF6FF") : Color.WHITE,
+                                  sel ? Color.parseColor("#1976D2") : Color.parseColor("#E5E7EB"), dp(act, 1), dp(act, 12)));
+                          ImageView iv = new ImageView(act);
+                          if (it.icon != null) iv.setImageDrawable(it.icon);
+                          else iv.setImageResource(it.file.isDirectory() ? android.R.drawable.ic_menu_agenda : android.R.drawable.ic_menu_save);
+                          box.addView(iv, new LinearLayout.LayoutParams(dp(act, 38), dp(act, 38)));
+                          TextView nm = new TextView(act);
+                          nm.setText(it.name);
+                          nm.setTextSize(10.5f);
+                          nm.setTypeface(null, Typeface.BOLD);
+                          nm.setTextColor(Color.parseColor("#111827"));
+                          nm.setGravity(Gravity.CENTER);
+                          nm.setMaxLines(2);
+                          nm.setPadding(0, dp(act, 4), 0, 0);
+                          box.addView(nm);
+                          TextView sz = new TextView(act);
+                          sz.setText(it.sub);
+                          sz.setTextSize(9.5f);
+                          sz.setTextColor(Color.parseColor("#6B7280"));
+                          box.addView(sz);
+                          box.setOnClickListener(new View.OnClickListener() {
+                              @Override public void onClick(View v) {
+                                  String key = it.file.getAbsolutePath();
+                                  if (selectedPaths.contains(key)) selectedPaths.remove(key);
+                                  else selectedPaths.add(key);
+                                  countLbl.setText(selectedPaths.size() + " file dipilih");
+                                  btnSend.setBackground(roundRect(selectedPaths.isEmpty() ? Color.parseColor("#93C5FD") : Color.parseColor("#1976D2"), 0, 0, dp(act, 12)));
+                                  notifyDataSetChanged();
+                              }
+                          });
+                          return box;
+                      }
+                  };
+
+                  final Runnable applyFilter = new Runnable() {
+                      @Override public void run() {
+                          String q = search.getText().toString().trim().toLowerCase();
+                          shownItems.clear();
+                          for (PickItem it : allItems) {
+                              if (q.isEmpty() || it.name.toLowerCase().contains(q)) shownItems.add(it);
+                          }
+                          adapter.notifyDataSetChanged();
+                      }
+                  };
+
+                  final Runnable loadTab = new Runnable() {
+                      @Override public void run() {
+                          for (int i = 0; i < tabs.length; i++) {
+                              boolean actv = (i == activeTab[0]);
+                              tabViews[i].setTextColor(actv ? Color.WHITE : Color.parseColor("#374151"));
+                              tabViews[i].setBackground(roundRect(actv ? Color.parseColor("#1976D2") : Color.WHITE,
+                                      actv ? Color.parseColor("#1976D2") : Color.parseColor("#D1D5DB"), dp(act, 1), dp(act, 999)));
+                          }
+                          allItems.clear();
+                          int t = activeTab[0];
+                          if (t == 0) {
+                              PackageManager pm = act.getPackageManager();
+                              List<ApplicationInfo> apps = pm.getInstalledApplications(0);
+                              for (ApplicationInfo ai : apps) {
+                                  if ((ai.flags & ApplicationInfo.FLAG_SYSTEM) != 0) continue;
+                                  File f = new File(ai.sourceDir);
+                                  if (f.exists()) allItems.add(new PickItem(String.valueOf(pm.getApplicationLabel(ai)), WifiTransferHelper.humanSize(f.length()), f, pm.getApplicationIcon(ai)));
+                              }
+                              Collections.sort(allItems, new Comparator<PickItem>() {
+                                  @Override public int compare(PickItem a, PickItem b) { return a.name.compareToIgnoreCase(b.name); }
+                              });
+                          } else if (t == 1 || t == 2 || t == 3) {
+                              List<String> exts = t == 1 ? Arrays.asList(".mp4", ".mkv", ".webm", ".avi", ".3gp", ".mov")
+                                      : (t == 2 ? Arrays.asList(".mp3", ".wav", ".flac", ".ogg", ".m4a")
+                                      : Arrays.asList(".jpg", ".jpeg", ".png", ".webp", ".gif"));
+                              scanExts(Environment.getExternalStorageDirectory(), exts, allItems, 0);
+                          } else {
+                              List<File> roots = WifiTransferHelper.getStorageRoots(act);
+                              File root = t == 4 ? roots.get(0) : (roots.size() > 1 ? roots.get(1) : null);
+                              if (root != null && root.exists()) {
+                                  File[] fs = root.listFiles();
+                                  if (fs != null) {
+                                      for (File f : fs) {
+                                          if (!f.isHidden()) allItems.add(new PickItem(f.getName(), f.isDirectory() ? "Folder" : WifiTransferHelper.humanSize(f.length()), f, null));
+                                      }
+                                  }
+                              }
+                          }
+                          applyFilter.run();
+                      }
+                  };
+
+                  for (int i = 0; i < tabs.length; i++) {
+                      final int idx = i;
+                      TextView tv = new TextView(act);
+                      tv.setText(tabs[i]);
+                      tv.setTextSize(12);
+                      tv.setTypeface(null, Typeface.BOLD);
+                      tv.setPadding(dp(act, 14), dp(act, 7), dp(act, 14), dp(act, 7));
+                      LinearLayout.LayoutParams tlp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+                      tlp.rightMargin = dp(act, 6);
+                      tv.setOnClickListener(new View.OnClickListener() { @Override public void onClick(View v) { activeTab[0] = idx; loadTab.run(); } });
+                      tabViews[i] = tv;
+                      tabRow.addView(tv, tlp);
+                  }
+                  hsv.addView(tabRow);
+                  card.addView(hsv);
+
+                  LinearLayout.LayoutParams slp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+                  slp.bottomMargin = dp(act, 10);
+                  card.addView(search, slp);
+                  search.addTextChangedListener(new TextWatcher() {
+                      @Override public void beforeTextChanged(CharSequence s, int st, int c, int a) {}
+                      @Override public void onTextChanged(CharSequence s, int st, int b, int c) { applyFilter.run(); }
+                      @Override public void afterTextChanged(Editable s) {}
+                  });
+
+                  GridView gv = new GridView(act);
+                  gv.setNumColumns(3);
+                  gv.setHorizontalSpacing(dp(act, 6));
+                  gv.setVerticalSpacing(dp(act, 6));
+                  gv.setAdapter(adapter);
+                  int gh = (int) (act.getResources().getDisplayMetrics().heightPixels * 0.45f);
+                  card.addView(gv, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, gh));
+
+                  LinearLayout footer = new LinearLayout(act);
+                  footer.setOrientation(LinearLayout.HORIZONTAL);
+                  footer.setGravity(Gravity.CENTER_VERTICAL);
+                  footer.setPadding(dp(act, 12), dp(act, 10), dp(act, 12), dp(act, 10));
+                  footer.setBackground(roundRect(Color.WHITE, Color.parseColor("#E5E7EB"), dp(act, 1), dp(act, 14)));
+                  LinearLayout.LayoutParams flp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+                  flp.topMargin = dp(act, 10);
+                  footer.addView(countLbl, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+                  btnSend.setOnClickListener(new View.OnClickListener() {
+                      @Override public void onClick(View v) {
+                          if (selectedPaths.isEmpty()) { Toast.makeText(act, "Pilih minimal 1 file atau folder", Toast.LENGTH_SHORT).show(); return; }
+                          List<File> chosen = new ArrayList<>();
+                          for (String s : selectedPaths) chosen.add(new File(s));
+                          WifiTransferHelper.setCustomSelectedFiles(chosen);
+                          WifiTransferHelper.startServer(act, listener);
+                          d.dismiss();
+                      }
+                  });
+                  footer.addView(btnSend);
+                  card.addView(footer, flp);
+
+                  TextView closeBtn = new TextView(act);
+                  closeBtn.setText("Tutup");
+                  closeBtn.setTextSize(13.5f);
+                  closeBtn.setTypeface(null, Typeface.BOLD);
+                  closeBtn.setTextColor(Color.parseColor("#374151"));
+                  closeBtn.setGravity(Gravity.CENTER);
+                  closeBtn.setPadding(0, dp(act, 10), 0, dp(act, 10));
+                  closeBtn.setBackground(roundRect(Color.parseColor("#F3F4F6"), 0, 0, dp(act, 12)));
+                  LinearLayout.LayoutParams clp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+                  clp.topMargin = dp(act, 8);
+                  closeBtn.setOnClickListener(new View.OnClickListener() { @Override public void onClick(View v) { d.dismiss(); } });
+                  card.addView(closeBtn, clp);
+
+                  loadTab.run();
+                  d.setContentView(card);
+                  d.show();
+                  sizeDialog(d, act);
+              }
+
+              private static void scanExts(File dir, List<String> exts, List<PickItem> out, int depth) {
+                  if (dir == null || !dir.exists() || !dir.isDirectory() || depth > 3 || out.size() > 120) return;
+                  File[] ch = dir.listFiles();
+                  if (ch == null) return;
+                  for (File f : ch) {
+                      if (f.isHidden() || f.getName().equals("Android")) continue;
+                      if (f.isDirectory()) scanExts(f, exts, out, depth + 1);
+                      else {
+                          String n = f.getName().toLowerCase();
+                          for (String e : exts) {
+                              if (n.endsWith(e)) { out.add(new PickItem(f.getName(), WifiTransferHelper.humanSize(f.length()), f, null)); break; }
+                          }
+                      }
+                  }
+              }
+          }
+          UI_EOF
           cat << 'VID_EOF' > src/app/src/main/java/eu/kanade/tachiyomi/ui/video/VideoLibraryActivity.java
           package eu.kanade.tachiyomi.ui.video;
 
@@ -1500,6 +2303,9 @@ jobs:
                       open(p, "w", encoding="utf-8").write(txt)
 
           # Clean drawer menu
+          os.makedirs(os.path.join(RES, "drawable"), exist_ok=True)
+          open(os.path.join(RES, "drawable", "ic_wifi_transfer_24dp.xml"), "w", encoding="utf-8").write('''<vector xmlns:android="http://schemas.android.com/apk/res/android" android:width="24dp" android:height="24dp" android:viewportWidth="24" android:viewportHeight="24"><path android:fillColor="#FFFFFF" android:pathData="M6.99,11L3,15l3.99,4v-3H14v-2H6.99v-3zM21,9l-3.99,-4v3H10v2h7.01v3L21,9z"/></vector>''')
+
           nav_xml = os.path.join(RES, "menu", "menu_navigation.xml")
           if os.path.isfile(nav_xml):
               txt = open(nav_xml, encoding="utf-8").read()
@@ -1676,6 +2482,7 @@ jobs:
                                   if target in ln and "titleRes" in ln:
                                       out.append(ln[:len(ln)-len(ln.lstrip())] + "isVisible = false\n")
                               txt = "".join(out)
+                      txt = re.sub(r'ic_info_outline_24dp|ic_info_24dp|ic_help_outline_24dp', 'ic_wifi_transfer_24dp', txt)
                       txt = re.sub(r'(override fun onCreateOptionsMenu\([^)]*\)\s*\{)', r'\1\n        menu.clear()\n        return', txt)
                       txt = re.sub(r'(override fun onPrepareOptionsMenu\([^)]*\)\s*\{)', r'\1\n        menu.clear()\n        return', txt)
                       open(p, "w", encoding="utf-8").write(txt)
@@ -1864,7 +2671,7 @@ jobs:
                   catSend.addPreference(Preference(ctx).apply {
                       key = "wifi_share_folder"
                       title = "Pilih File / Folder (Internal / SD Card)"
-                      setOnPreferenceClickListener { if (act != null) WifiTransferHelper.showQuickSharePicker(act, listener); true }
+                      setOnPreferenceClickListener { if (act != null) WifiTransferDialogHelper.showMainDialog(act, listener); true }
                   })
 
                   val catRecv = PreferenceCategory(ctx).apply { title = "Terima dari HP Lain / Yume" }
@@ -1873,7 +2680,7 @@ jobs:
                       key = "wifi_scan_peers"
                       title = "Deteksi Otomatis (Scan WiFi)"
                       summary = "Terima video, gambar, APK, dokumen, atau 1 folder ZIP"
-                      setOnPreferenceClickListener { if (act != null) WifiTransferHelper.scanPeers(act); true }
+                      setOnPreferenceClickListener { if (act != null) WifiTransferDialogHelper.showReceiveDialog(act); true }
                   })
                   catRecv.addPreference(Preference(ctx).apply {
                       key = "wifi_manual_ip"
